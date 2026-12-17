@@ -61,13 +61,38 @@
   invisible(path)
 }
 
-# Downloads one date range as smaller requests joined into the range's single file. The API
-# answers repeated queries from its own cache, but a large uncached query can outlast the
-# request timeout. A range that reaches today is always split, since its query is new. A closed
-# range tries one full request first, because the API has usually cached it already.
+# Chunked downloads fill one cache file (such as a year) from smaller requests, because a
+# large query the API has not cached yet can outlast the request timeout:
+#
+#   .raw_http_download_chunked()   one range, such as a year
+#   -> .raw_download_range()       try it whole; if that fails, split it into chunk_by pieces
+#      -> .raw_download_piece()    reuse the piece's cache file, or fetch it:
+#         -> .raw_download_range() try it whole; if that fails, split it in two, and so on
+#   <- .raw_concat_csv()           join the parts into the parent's file
+#
+# Only a single day gets every retry, so a slow API costs one timeout per split. A range that
+# reaches today skips the whole request, since its query is new; a closed range tries it first,
+# because the API usually has it cached already.
 .raw_http_download_chunked <- function(url, query, path, chunk_by, max_attempts = 3L,
                                        initial_sleep = 1, use_cache = TRUE) {
-  if (as.Date(query$date_to) < Sys.Date()) {
+  .raw_download_range(url, query, path, max_attempts, initial_sleep, use_cache,
+    split = function(date_from, date_to) .raw_date_chunks(date_from, date_to, chunk_by),
+    try_whole = as.Date(query$date_to) < Sys.Date()
+  )
+}
+
+# Requests a range once (with every retry if it is a single day). If that fails or is skipped,
+# fetches each part from split() as a piece and joins them into path.
+.raw_download_range <- function(url, query, path, max_attempts, initial_sleep, use_cache,
+                                split = .raw_halves, try_whole = TRUE) {
+  date_from <- as.Date(query$date_from)
+  date_to <- as.Date(query$date_to)
+  if (date_from >= date_to) {
+    log_debug(paste0("Fetching ", basename(url), " for ", date_from))
+    return(.raw_http_download(url, query, path, max_attempts, initial_sleep))
+  }
+  if (try_whole) {
+    log_debug(paste0("Fetching ", basename(url), " for ", date_from, " to ", date_to))
     whole <- tryCatch(
       .raw_http_download(url, query, path, max_attempts = 1L, initial_sleep = initial_sleep),
       error = identity
@@ -76,33 +101,25 @@
       return(invisible(path))
     }
     log_warn(paste0(
-      "Full request to ", basename(url), " for ", query$date_from, " to ", query$date_to,
-      " failed (", conditionMessage(whole), "); fetching by ", chunk_by, " instead"
+      "Request to ", basename(url), " for ", date_from, " to ", date_to, " failed (",
+      conditionMessage(whole), "); splitting it"
     ))
   }
-  chunks <- .raw_date_chunks(query$date_from, query$date_to, chunk_by)
-  pieces <- vapply(chunks, function(chunk) tempfile(fileext = ".csv"), character(1))
-  on.exit(unlink(pieces), add = TRUE)
-  for (i in seq_along(chunks)) {
-    .raw_download_piece(
-      url, .raw_with_dates(query, chunks[[i]][[1]], chunks[[i]][[2]]), pieces[[i]],
-      max_attempts, initial_sleep, use_cache
-    )
+  parts <- split(date_from, date_to)
+  part_paths <- vapply(parts, function(part) tempfile(fileext = ".csv"), character(1))
+  on.exit(unlink(part_paths), add = TRUE)
+  for (i in seq_along(parts)) {
+    .raw_download_piece(url, .raw_with_dates(query, parts[[i]][[1]], parts[[i]][[2]]),
+      part_paths[[i]], max_attempts, initial_sleep, use_cache)
   }
-  .raw_concat_csv(pieces, path)
+  .raw_concat_csv(part_paths, path)
 }
 
-.raw_with_dates <- function(query, date_from, date_to) {
-  query$date_from <- as.character(date_from)
-  query$date_to <- as.character(date_to)
-  query
-}
-
-# Fetches one piece of a chunked download. A piece that ends before today is kept in its own
-# cache file, so a failed or repeated run resumes from the pieces it already has.
+# Fetches one piece. A piece that ends before today is kept in its own cache file, so a failed or
+# repeated run resumes from the pieces it already has.
 .raw_download_piece <- function(url, query, path, max_attempts, initial_sleep, use_cache) {
   fetch <- function(piece_path) {
-    .raw_download_splitting(url, query, piece_path, max_attempts, initial_sleep, use_cache)
+    .raw_download_range(url, query, piece_path, max_attempts, initial_sleep, use_cache)
   }
   if (!use_cache || as.Date(query$date_to) >= Sys.Date()) {
     return(fetch(path))
@@ -120,34 +137,15 @@
   invisible(path)
 }
 
-# Requests a piece once and, if that fails, halves it and fetches each half as a piece. Only a
-# single day gets every retry, so a slow API costs one timeout per level instead of several.
-.raw_download_splitting <- function(url, query, path, max_attempts, initial_sleep, use_cache) {
-  date_from <- as.Date(query$date_from)
-  date_to <- as.Date(query$date_to)
-  log_debug(paste0("Fetching ", basename(url), " for ", date_from, " to ", date_to))
-  if (date_from >= date_to) {
-    return(.raw_http_download(url, query, path, max_attempts, initial_sleep))
-  }
-  whole <- tryCatch(
-    .raw_http_download(url, query, path, max_attempts = 1L, initial_sleep = initial_sleep),
-    error = identity
-  )
-  if (!inherits(whole, "error")) {
-    return(invisible(path))
-  }
-  log_warn(paste0(
-    "Request to ", basename(url), " for ", date_from, " to ", date_to, " failed (",
-    conditionMessage(whole), "); splitting it in two"
-  ))
+.raw_halves <- function(date_from, date_to) {
   middle <- date_from + floor(as.numeric(date_to - date_from) / 2)
-  halves <- c(tempfile(fileext = ".csv"), tempfile(fileext = ".csv"))
-  on.exit(unlink(halves), add = TRUE)
-  .raw_download_piece(url, .raw_with_dates(query, date_from, middle), halves[[1]],
-    max_attempts, initial_sleep, use_cache)
-  .raw_download_piece(url, .raw_with_dates(query, middle + 1, date_to), halves[[2]],
-    max_attempts, initial_sleep, use_cache)
-  .raw_concat_csv(halves, path)
+  list(list(date_from, middle), list(middle + 1, date_to))
+}
+
+.raw_with_dates <- function(query, date_from, date_to) {
+  query$date_from <- as.character(date_from)
+  query$date_to <- as.character(date_to)
+  query
 }
 
 .raw_input_get <- function(name, key, extension, populate_fun, decode_fun, stage,
