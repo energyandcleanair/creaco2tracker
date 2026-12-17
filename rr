@@ -8,7 +8,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}" && pwd)"
 REPO_BASENAME="$(basename "${REPO_ROOT}")"
 PROJECT_NAME="$(basename "${REPO_ROOT}" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-')"
-IMAGE_NAME="localhost/${PROJECT_NAME}-rr:latest"
+# RR_IMAGE runs an existing image instead of the one built from rr.Dockerfile, for example
+# when a comparison runs a base version in the image that version ships with.
+IMAGE_NAME="${RR_IMAGE:-localhost/${PROJECT_NAME}-rr:latest}"
 PROJECT_LABEL="org.crea.rr.project=${PROJECT_NAME}"
 HASH_LABEL="org.crea.rr.hash"
 DOCKERFILE_REL="rr.Dockerfile"
@@ -153,6 +155,14 @@ ensure_image() {
 }
 
 ensure_current_image() {
+  if [[ -n "${RR_IMAGE:-}" ]]; then
+    if ! image_exists; then
+      echo "Error: RR_IMAGE is set but the image does not exist: ${IMAGE_NAME}" >&2
+      exit 1
+    fi
+    return
+  fi
+
   local build_hash
   build_hash="$(calc_build_hash)"
   ensure_image "$build_hash"
