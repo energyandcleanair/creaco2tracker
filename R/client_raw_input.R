@@ -108,33 +108,49 @@
   parts <- split(date_from, date_to)
   part_paths <- vapply(parts, function(part) tempfile(fileext = ".csv"), character(1))
   on.exit(unlink(part_paths), add = TRUE)
+  cached <- character()
   for (i in seq_along(parts)) {
-    .raw_download_piece(url, .raw_with_dates(query, parts[[i]][[1]], parts[[i]][[2]]),
-      part_paths[[i]], max_attempts, initial_sleep, use_cache)
+    cached <- c(cached, .raw_download_piece(
+      url, .raw_with_dates(query, parts[[i]][[1]], parts[[i]][[2]]),
+      part_paths[[i]], max_attempts, initial_sleep, use_cache
+    ))
   }
-  .raw_concat_csv(part_paths, path)
+  tryCatch(.raw_concat_csv(part_paths, path), error = function(e) {
+    # One of the pieces holds something other than the expected CSV, such as an error page.
+    # Drop the range's cached pieces so the next run fetches them again.
+    unlink(cached)
+    stop(e)
+  })
 }
 
-# Fetches one piece. A piece that ends before today is kept in its own cache file, so a failed or
-# repeated run resumes from the pieces it already has.
+# Sources such as ENTSOG still fill in and revise the last few days, so newer pieces are not cached.
+RAW_PIECE_SETTLE_DAYS <- 7L
+
+# Fetches one piece into path. A piece that ended more than RAW_PIECE_SETTLE_DAYS ago is kept in
+# its own cache file, so a failed or repeated run resumes from the pieces it already has. Returns
+# that cache file's path, or nothing when the piece is not cached.
 .raw_download_piece <- function(url, query, path, max_attempts, initial_sleep, use_cache) {
   fetch <- function(piece_path) {
     .raw_download_range(url, query, piece_path, max_attempts, initial_sleep, use_cache)
   }
-  if (!use_cache || as.Date(query$date_to) >= Sys.Date()) {
-    return(fetch(path))
+  if (!use_cache || as.Date(query$date_to) >= Sys.Date() - RAW_PIECE_SETTLE_DAYS) {
+    fetch(path)
+    return(character())
   }
   safe <- query[!names(query) %in% c("api_key", "token", "key")]
-  cache_file_get_or_refresh(
-    filepath = file.path(
-      creaco2tracker_cache_dir(), "raw", "pieces",
-      paste0(basename(url), "_", .pipeline_variant(safe), "_", digest::digest(list(url, safe)),
-        ".csv")
-    ),
-    populate_fun = fetch,
-    consume_fun = function(piece_path) file.copy(piece_path, path, overwrite = TRUE)
+  cache_path <- file.path(
+    creaco2tracker_cache_dir(), "raw", "pieces",
+    paste0(
+      basename(url), "_", .pipeline_variant(safe), "_", digest::digest(list(url, safe)), ".csv"
+    )
   )
-  invisible(path)
+  cache_file_get_or_refresh(
+    filepath = cache_path,
+    populate_fun = fetch,
+    consume_fun = function(piece_path) file.copy(piece_path, path, overwrite = TRUE),
+    validate_fun = .raw_read_csv
+  )
+  cache_path
 }
 
 .raw_halves <- function(date_from, date_to) {

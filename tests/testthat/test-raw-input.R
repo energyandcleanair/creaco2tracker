@@ -138,6 +138,52 @@ test_that("a rerun after a failure resumes from the pieces already fetched", {
   expect_length(list.files(getOption("creaco2tracker.cache_dir"), recursive = TRUE), 0L)
 })
 
+test_that("pieces that ended in the last week are fetched again rather than cached", {
+  cache <- withr::local_tempdir()
+  withr::local_options(creaco2tracker.cache_dir = cache)
+  local_mocked_bindings(Sys.Date = function() as.Date("2026-03-05"), .package = "base")
+  local_mocked_bindings(.raw_http_download = function(url, query, path, ...) {
+    writeLines(c("date,value", paste0(query$date_from, ",1")), path)
+  })
+  result <- .crea_raw_get("https://example.test/entsogflow", "2026-01-01", "2026-12-31",
+    split_by = "year", chunk_by = "month", stage = "entsog"
+  )
+  expect_equal(nrow(result), 3L)
+  pieces <- list.files(file.path(cache, "raw", "pieces"))
+  expect_length(pieces, 1L) # February ended within RAW_PIECE_SETTLE_DAYS, so only January
+  expect_match(pieces, "date_from-2026-01-01_date_to-2026-01-31")
+})
+
+test_that("a range whose pieces cannot be joined drops its cached pieces", {
+  cache <- withr::local_tempdir()
+  withr::local_options(creaco2tracker.cache_dir = cache)
+  local_mocked_bindings(Sys.Date = function() as.Date("2026-04-15"), .package = "base")
+  error_page <- TRUE
+  ranges <- character()
+  local_mocked_bindings(.raw_http_download = function(url, query, path, ...) {
+    ranges <<- c(ranges, paste(query$date_from, query$date_to))
+    if (error_page && startsWith(query$date_from, "2026-02")) {
+      return(writeLines("<html>Service unavailable</html>", path))
+    }
+    writeLines(c("date,value", paste0(query$date_from, ",1")), path)
+  })
+  fetch <- function() {
+    .crea_raw_get("https://example.test/entsogflow", "2026-01-01", "2026-12-31",
+      split_by = "year", chunk_by = "month", stage = "entsog"
+    )
+  }
+  expect_error(fetch(), "different headers")
+  expect_length(list.files(file.path(cache, "raw", "pieces")), 0L)
+  error_page <- FALSE
+  ranges <- character()
+  result <- fetch()
+  expect_equal(ranges, c(
+    "2026-01-01 2026-01-31", "2026-02-01 2026-02-28", "2026-03-01 2026-03-31",
+    "2026-04-01 2026-12-31"
+  ))
+  expect_equal(nrow(result), 4L)
+})
+
 test_that("closed ranges fall back to monthly requests after a failed full request", {
   withr::local_options(creaco2tracker.cache_dir = withr::local_tempdir())
   local_mocked_bindings(Sys.Date = function() as.Date("2026-12-17"), .package = "base")
