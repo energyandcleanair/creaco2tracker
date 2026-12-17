@@ -19,7 +19,7 @@ gas_data_access_get_entsog_flow <- function(
     date_to = paste0(max(years), "-12-31"),
     type = "consumption,distribution,storage,crossborder,production",
     split_by = "year",
-    chunk_by = "month",
+    chunk_by = "week",
     verbose = verbose,
     use_cache = use_cache,
     stage = "entsog"

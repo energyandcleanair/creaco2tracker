@@ -77,9 +77,65 @@ test_that("open ranges download by month into the full-range cache file", {
   expect_equal(as.character(result$date), c(
     "2025-01-01", "2026-01-01", "2026-02-01", "2026-03-01"
   ))
-  cached <- basename(list.files(file.path(cache, "raw")))
+  cached <- list.files(file.path(cache, "raw"), pattern = "[.]csv$")
   expect_length(cached, 2L)
   expect_true(any(grepl("date_from-2026-01-01_date_to-2026-12-31", cached)))
+  pieces <- list.files(file.path(cache, "raw", "pieces"))
+  expect_length(pieces, 2L) # January and February; the piece holding today is not kept
+  expect_false(any(grepl("date_from-2026-03-01", pieces)))
+})
+
+test_that("a failed piece is halved until each part succeeds", {
+  withr::local_options(creaco2tracker.cache_dir = withr::local_tempdir())
+  local_mocked_bindings(Sys.Date = function() as.Date("2026-12-17"), .package = "base")
+  calls <- list()
+  local_mocked_bindings(.raw_http_download = function(url, query, path, max_attempts = 3L, ...) {
+    calls[[length(calls) + 1L]] <<- list(
+      range = paste(query$date_from, query$date_to), attempts = max_attempts
+    )
+    days <- seq(as.Date(query$date_from), as.Date(query$date_to), by = "day")
+    if (length(days) > 2L) stop("Operation timed out")
+    writeLines(c("date,value", paste0(days, ",1")), path)
+  })
+  path <- tempfile(fileext = ".csv")
+  .raw_download_piece("https://example.test/entsogflow",
+    list(date_from = "2026-07-01", date_to = "2026-07-07"), path, 3L, 0, TRUE)
+  ranges <- vapply(calls, `[[`, character(1), "range")
+  expect_equal(ranges, c(
+    "2026-07-01 2026-07-07", "2026-07-01 2026-07-04", "2026-07-01 2026-07-02",
+    "2026-07-03 2026-07-04", "2026-07-05 2026-07-07", "2026-07-05 2026-07-06",
+    "2026-07-07 2026-07-07"
+  ))
+  expect_equal(vapply(calls, `[[`, integer(1), "attempts"), c(rep(1L, 6), 3L))
+  expect_equal(.raw_read_csv(path)$date, seq(as.Date("2026-07-01"), by = "day", length.out = 7))
+})
+
+test_that("a rerun after a failure resumes from the pieces already fetched", {
+  cache <- withr::local_tempdir()
+  withr::local_options(creaco2tracker.cache_dir = cache)
+  local_mocked_bindings(Sys.Date = function() as.Date("2026-04-15"), .package = "base")
+  fail_march <- TRUE
+  ranges <- character()
+  local_mocked_bindings(.raw_http_download = function(url, query, path, ...) {
+    ranges <<- c(ranges, paste(query$date_from, query$date_to))
+    if (fail_march && startsWith(query$date_from, "2026-03")) stop("Operation timed out")
+    writeLines(c("date,value", paste0(query$date_from, ",1")), path)
+  })
+  fetch <- function(...) {
+    .crea_raw_get("https://example.test/entsogflow", "2026-01-01", "2026-12-31",
+      split_by = "year", chunk_by = "month", stage = "entsog", ...
+    )
+  }
+  expect_error(fetch(), "Operation timed out")
+  expect_equal(ranges[1:2], c("2026-01-01 2026-01-31", "2026-02-01 2026-02-28"))
+  fail_march <- FALSE
+  ranges <- character()
+  result <- fetch()
+  expect_equal(ranges, c("2026-03-01 2026-03-31", "2026-04-01 2026-12-31"))
+  expect_equal(nrow(result), 4L)
+  withr::local_options(creaco2tracker.cache_dir = withr::local_tempdir())
+  fetch(use_cache = FALSE)
+  expect_length(list.files(getOption("creaco2tracker.cache_dir"), recursive = TRUE), 0L)
 })
 
 test_that("closed ranges fall back to monthly requests after a failed full request", {
