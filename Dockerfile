@@ -1,18 +1,20 @@
 # syntax=docker/dockerfile:1.6
 
-FROM ghcr.io/rocker-org/devcontainer/tidyverse:4.5@sha256:289c5d02d8115aa209f4a8a49ee9378dccbf623897eed9cc46c87dfbbca9015b
+# Multi-arch (amd64 + arm64), so the image runs natively on Apple silicon rather than
+# under x86 emulation, where arrow crashes on load. Pinned by digest: Ubuntu 26.04
+# (resolute), R 4.6.2. Rocker's version tags carry no OS suffix and move to new Ubuntu
+# releases, so update the digest deliberately.
+FROM docker.io/rocker/tidyverse:4.6@sha256:9241ac461c924334777dd3fb047c6e5e0fd1435a85acc171f1a32836861d0a69
 
-ARG PPM_DISTRO=noble
-ARG PPM_URL=https://packagemanager.posit.co/cran/__linux__/${PPM_DISTRO}/latest
+# The base image sets CRAN to the Posit Package Manager binary repository for its own
+# Ubuntu release. Binaries built for another release link against missing system
+# libraries, so stop the build if CRAN and /etc/os-release disagree.
+RUN . /etc/os-release \
+    && case "${CRAN}" in \
+        */__linux__/"${VERSION_CODENAME}"/*) ;; \
+        *) echo "CRAN=${CRAN} does not match Ubuntu ${VERSION_CODENAME}" >&2; exit 1 ;; \
+    esac
 
-# Posit binaries must target the same distribution as the base image.
-RUN . /etc/os-release && \
-    if [ "$VERSION_CODENAME" != "$PPM_DISTRO" ]; then \
-        echo "Base image is $VERSION_CODENAME but PPM_DISTRO is $PPM_DISTRO" >&2; \
-        exit 1; \
-    fi
-
-ENV CRAN=${PPM_URL}
 ENV PKG_SYSREQS=false
 ENV TZ=UTC
 ENV R_KEEP_PKG_SOURCE=yes
