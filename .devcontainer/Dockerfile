@@ -4,11 +4,11 @@ FROM ghcr.io/rocker-org/devcontainer/tidyverse:4.6@sha256:19a7800a60cfb154158886
 
 # The base image sets CRAN to the Posit Package Manager binary repository for its own
 # Ubuntu release. Stop the build if CRAN and /etc/os-release disagree.
-RUN . /etc/os-release \
-    && case "${CRAN}" in \
-        */__linux__/"${VERSION_CODENAME}"/*) ;; \
-        *) echo "CRAN=${CRAN} does not match Ubuntu ${VERSION_CODENAME}" >&2; exit 1 ;; \
-    esac
+RUN . /etc/os-release && \
+    if ! echo "$CRAN" | grep -q "/__linux__/${VERSION_CODENAME}/"; then \
+        echo "CRAN=$CRAN does not match Ubuntu $VERSION_CODENAME" >&2; \
+        exit 1; \
+    fi
 
 ENV PKG_CRAN_MIRROR=${CRAN}
 ENV PKG_SYSREQS=false
