@@ -154,6 +154,44 @@ test_that("pieces that ended in the last week are fetched again rather than cach
   expect_match(pieces, "date_from-2026-01-01_date_to-2026-01-31")
 })
 
+test_that("weekly pieces start on Sundays and the first piece runs to the first Saturday", {
+  cache <- withr::local_tempdir()
+  withr::local_options(creaco2tracker.cache_dir = cache, lubridate.week.start = 7)
+  local_mocked_bindings(Sys.Date = function() as.Date("2026-01-20"), .package = "base")
+  ranges <- character()
+  local_mocked_bindings(.raw_http_download = function(url, query, path, ...) {
+    ranges <<- c(ranges, paste(query$date_from, query$date_to))
+    writeLines(c("date,value", paste0(query$date_from, ",1")), path)
+  })
+  .crea_raw_get("https://example.test/entsogflow", "2026-01-01", "2026-12-31",
+    split_by = "year", chunk_by = "week", stage = "entsog"
+  )
+  expect_equal(ranges, c(
+    "2026-01-01 2026-01-03", "2026-01-04 2026-01-10", "2026-01-11 2026-01-17",
+    "2026-01-18 2026-12-31"
+  ))
+  expect_length(list.files(file.path(cache, "raw", "pieces")), 2L) # 11-17 Jan is too recent
+})
+
+test_that("a finished piece with no rows fails instead of being cached", {
+  cache <- withr::local_tempdir()
+  withr::local_options(creaco2tracker.cache_dir = cache)
+  local_mocked_bindings(Sys.Date = function() as.Date("2026-04-15"), .package = "base")
+  local_mocked_bindings(.raw_http_download = function(url, query, path, ...) {
+    rows <- if (startsWith(query$date_from, "2026-02")) NULL else paste0(query$date_from, ",1")
+    writeLines(c("date,value", rows), path)
+  })
+  expect_error(
+    .crea_raw_get("https://example.test/entsogflow", "2026-01-01", "2026-12-31",
+      split_by = "year", chunk_by = "month", stage = "entsog"
+    ),
+    "No rows for entsogflow from 2026-02-01 to 2026-02-28"
+  )
+  pieces <- list.files(file.path(cache, "raw", "pieces"))
+  expect_length(pieces, 1L)
+  expect_match(pieces, "date_from-2026-01-01")
+})
+
 test_that("a range whose pieces cannot be joined drops its cached pieces", {
   cache <- withr::local_tempdir()
   withr::local_options(creaco2tracker.cache_dir = cache)
@@ -163,7 +201,7 @@ test_that("a range whose pieces cannot be joined drops its cached pieces", {
   local_mocked_bindings(.raw_http_download = function(url, query, path, ...) {
     ranges <<- c(ranges, paste(query$date_from, query$date_to))
     if (error_page && startsWith(query$date_from, "2026-02")) {
-      return(writeLines("<html>Service unavailable</html>", path))
+      return(writeLines(c("<html>", "Service unavailable", "</html>"), path))
     }
     writeLines(c("date,value", paste0(query$date_from, ",1")), path)
   })

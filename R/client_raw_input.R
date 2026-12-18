@@ -148,7 +148,14 @@ RAW_PIECE_SETTLE_DAYS <- 7L
     filepath = cache_path,
     populate_fun = fetch,
     consume_fun = function(piece_path) file.copy(piece_path, path, overwrite = TRUE),
-    validate_fun = .raw_read_csv
+    validate_fun = function(piece_path) {
+      # A finished period with no rows is an API glitch; caching it would hide the gap for good.
+      if (nrow(.raw_read_csv(piece_path)) == 0) {
+        stop("No rows for ", basename(url), " from ", query$date_from, " to ", query$date_to,
+          call. = FALSE
+        )
+      }
+    }
   )
   cache_path
 }
@@ -194,7 +201,7 @@ RAW_PIECE_SETTLE_DAYS <- 7L
 }
 
 # CREA CSV endpoints share splitting and decoding, without creahelpers' processed cache.
-# split_by sets the requests' date ranges and cache files. chunk_by (such as "month") downloads
+# split_by sets the requests' date ranges and cache files. chunk_by (such as "week") downloads
 # each range in smaller requests joined into that range's cache file; see
 # .raw_http_download_chunked for when it applies.
 .crea_raw_get <- function(endpoint, date_from = NULL, date_to = NULL, split_by = NULL,
