@@ -1,10 +1,14 @@
-FROM ghcr.io/rocker-org/devcontainer/tidyverse:4.5@sha256:289c5d02d8115aa209f4a8a49ee9378dccbf623897eed9cc46c87dfbbca9015b
+# Same Ubuntu and R as rr.Dockerfile, pinned by digest. amd64 only.
+FROM ghcr.io/rocker-org/devcontainer/tidyverse:4.6@sha256:19a7800a60cfb154158886794ea334b976ffb6a3764fca4d37935a5b4a42ddd6
 
-ARG PPM_DISTRO=noble
-ARG PPM_URL=https://packagemanager.posit.co/cran/__linux__/${PPM_DISTRO}/latest
+# CRAN (set by the base image) must serve binaries for this image's Ubuntu release.
+RUN . /etc/os-release && \
+    if ! echo "$CRAN" | grep -q "/__linux__/${VERSION_CODENAME}/"; then \
+        echo "CRAN=$CRAN does not match Ubuntu $VERSION_CODENAME" >&2; \
+        exit 1; \
+    fi
 
-ENV CRAN=${PPM_URL}
-ENV PKG_CRAN_MIRROR=${PPM_URL}
+ENV PKG_CRAN_MIRROR=${CRAN}
 ENV PKG_SYSREQS=false
 ENV PKG_SYSREQS_RSPM_URL=https://packagemanager.posit.co
 ENV PKG_CACHE_DIR=/workspaces/.cache/pak

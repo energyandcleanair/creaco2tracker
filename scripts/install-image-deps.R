@@ -33,9 +33,11 @@ pak::pkg_install(c("devtools", "plotly"), upgrade = FALSE, ask = FALSE)
 pak::local_install_deps(dependencies = TRUE, upgrade = FALSE, ask = FALSE)
 check_system_requirements()
 
-# Use a fresh process: pak can upgrade packages already loaded by the installer.
-packages <- c("creahelpers", "rcrea", "sf", "terra", "magick", "units",
-              "arrow", "RPostgres", "devtools")
+# Load every DESCRIPTION dependency and the image's own tools. Use a fresh process: pak can
+# upgrade packages already loaded by the installer.
+declared <- setdiff(desc::desc_get_deps("DESCRIPTION")$package, "R")
+packages <- union(c("creahelpers", "rcrea", "sf", "terra", "magick", "units",
+                    "arrow", "RPostgres", "devtools", "plotly"), declared)
 check <- paste0("for (package in ", paste(deparse(packages), collapse = "\n"),
                 ") loadNamespace(package)")
 status <- system2(

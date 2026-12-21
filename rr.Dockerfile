@@ -1,14 +1,13 @@
 # syntax=docker/dockerfile:1.6
 
-FROM ghcr.io/rocker-org/devcontainer/tidyverse:4.5@sha256:289c5d02d8115aa209f4a8a49ee9378dccbf623897eed9cc46c87dfbbca9015b
+# Multi-arch, so it runs natively on Apple silicon. Ubuntu 26.04, R 4.6.2, pinned by digest
+# because Rocker's version tags move to new Ubuntu releases.
+FROM docker.io/rocker/tidyverse:4.6@sha256:9241ac461c924334777dd3fb047c6e5e0fd1435a85acc171f1a32836861d0a69
 
-ARG PPM_DISTRO=noble
-ARG PPM_URL=https://packagemanager.posit.co/cran/__linux__/${PPM_DISTRO}/latest
-
-# Posit binaries must target the same distribution as the base image.
+# CRAN (set by the base image) must serve binaries for this image's Ubuntu release.
 RUN . /etc/os-release && \
-    if [ "$VERSION_CODENAME" != "$PPM_DISTRO" ]; then \
-        echo "Base image is $VERSION_CODENAME but PPM_DISTRO is $PPM_DISTRO" >&2; \
+    if ! echo "$CRAN" | grep -q "/__linux__/${VERSION_CODENAME}/"; then \
+        echo "CRAN=$CRAN does not match Ubuntu $VERSION_CODENAME" >&2; \
         exit 1; \
     fi
 
@@ -53,7 +52,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN mkdir -p /workspace /cache/pak/packages /cache/pak/metadata \
     && chown -R rstudio:rstudio /workspace /cache
 
-ENV CRAN=${PPM_URL}
 ENV PKG_SYSREQS=false
 
 # Bootstrap pak; namespace loading makes bootstrap installation errors fatal.
