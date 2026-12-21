@@ -41,6 +41,7 @@ jobs:
     outputs:
       date_to: ${{ steps.comparison-inputs.outputs.date_to }}
       base_ref: ${{ steps.comparison-inputs.outputs.base_ref }}
+      base_sha: ${{ steps.comparison-inputs.outputs.base_sha }}
       base_cache_ref: ${{ steps.comparison-inputs.outputs.base_cache_ref }}
       target_sha: ${{ steps.comparison-inputs.outputs.target_sha }}
       base_image_mode: ${{ steps.comparison-inputs.outputs.base_image_mode }}
@@ -75,34 +76,36 @@ jobs:
           echo "base_cache_ref=$(sanitize_key "$BASE_REF")" >> "$GITHUB_OUTPUT"
           echo "target_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
 
-          # The base version runs in its own rr image when its image definition differs from
-          # the target's, so a comparison also covers changes to the runtime image.
+          # Pin the base commit, so later jobs and reruns use the base this job decided on.
           git fetch --no-tags origin "$BASE_REF"
-          blob_ids() {
+          BASE_SHA="$(git rev-parse "origin/${BASE_REF}^{commit}")"
+          echo "base_sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+
+          # The base version runs in its own rr image when its image definition differs from
+          # the target's, so a comparison also covers changes to the runtime image. The
+          # definition is the image files plus DESCRIPTION's dependency fields.
+          image_definition() {
             local ref="$1"
-            shift
             local file
-            for file in "$@"; do
+            for file in rr.Dockerfile scripts/install-image-deps.R; do
               git rev-parse -q --verify "${ref}:${file}" || echo "missing:${file}"
             done
+            git show "${ref}:DESCRIPTION" | awk '
+              /^[^[:space:]]+:/ { keep = ($0 ~ /^(Depends|Imports|Suggests|LinkingTo|Remotes):/) }
+              keep' | sha256sum
           }
-          image_definition=(rr.Dockerfile scripts/install-image-deps.R)
-          image_inputs=(rr.Dockerfile scripts/install-image-deps.R DESCRIPTION)
-          base_definition="$(blob_ids "origin/${BASE_REF}" "${image_definition[@]}")"
-          target_definition="$(blob_ids HEAD "${image_definition[@]}")"
-          if [[ "$base_definition" == "$target_definition" ]]; then
+          base_definition="$(image_definition "$BASE_SHA")"
+          if [[ "$base_definition" == "$(image_definition HEAD)" ]]; then
             BASE_IMAGE_MODE=shared
-            BASE_IMAGE_REF=HEAD
           else
             BASE_IMAGE_MODE=separate
-            BASE_IMAGE_REF="origin/${BASE_REF}"
           fi
-          BASE_IMAGE_KEY="$(blob_ids "$BASE_IMAGE_REF" "${image_inputs[@]}" | sha256sum | cut -c1-16)"
+          BASE_IMAGE_KEY="$(printf '%s\n' "$base_definition" | sha256sum | cut -c1-16)"
           echo "base_image_mode=${BASE_IMAGE_MODE}" >> "$GITHUB_OUTPUT"
           echo "base_image_key=${BASE_IMAGE_KEY}" >> "$GITHUB_OUTPUT"
 
           echo "Using date_to=${DATE_TO}"
-          echo "Using base_ref=${BASE_REF}"
+          echo "Using base_ref=${BASE_REF} (${BASE_SHA})"
           echo "Using target_sha=${TARGET_SHA}"
           echo "Using base image: ${BASE_IMAGE_MODE} (${BASE_IMAGE_KEY})"
 
@@ -229,33 +232,34 @@ jobs:
           fi
           podman load -i .tmp/rr-image/creaco2tracker-rr.tar
 
-      - name: Cache base rr runtime image
+      - name: Restore base rr runtime image
+        id: base-image-cache
         if: needs.build-image.outputs.base_image_mode == 'separate'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .tmp/rr-image/creaco2tracker-base-rr.tar
           key: ${{ runner.os }}-rr-base-image-${{ needs.build-image.outputs.base_image_key }}
 
-      # Builds the base ref's own rr.Dockerfile, so the base version runs in the image it
+      # Builds the base commit's own rr.Dockerfile, so the base version runs in the image it
       # ships with rather than the target's.
       - name: Load or build base rr runtime image
+        id: base-image
         if: needs.build-image.outputs.base_image_mode == 'separate'
         shell: bash
         env:
-          BASE_REF: ${{ needs.build-image.outputs.base_ref }}
+          BASE_SHA: ${{ needs.build-image.outputs.base_sha }}
           GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           image_tar=.tmp/rr-image/creaco2tracker-base-rr.tar
-          if [[ -s "$image_tar" ]]; then
-            podman load -i "$image_tar"
+          if [[ -s "$image_tar" ]] && podman load -i "$image_tar"; then
             exit 0
           fi
-          git fetch --no-tags origin "$BASE_REF"
+          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$BASE_SHA"
           base_src=.tmp/base-image-src
-          rm -rf "$base_src"
+          rm -rf "$base_src" "$image_tar"
           mkdir -p "$base_src" .tmp/rr-image
-          git archive "origin/${BASE_REF}" | tar -x -C "$base_src"
+          git archive "$BASE_SHA" | tar -x -C "$base_src"
           podman build \
             --secret id=github_pat,env=GITHUB_PAT \
             -f "${base_src}/rr.Dockerfile" \
@@ -263,18 +267,33 @@ jobs:
             "$base_src"
           podman save "$BASE_IMAGE_NAME" -o "$image_tar"
           rm -rf "$base_src"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      # Saved right after the build, so a failed get_co2 run below doesn't discard it.
+      - name: Save base rr runtime image
+        if: >-
+          steps.base-image.outputs.built == 'true' &&
+          steps.base-image-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .tmp/rr-image/creaco2tracker-base-rr.tar
+          key: ${{ runner.os }}-rr-base-image-${{ needs.build-image.outputs.base_image_key }}
 
       - name: Collect base get_co2 output
         id: collect
         shell: bash
         env:
           BASE_IMAGE_MODE: ${{ needs.build-image.outputs.base_image_mode }}
+          BASE_REF: ${{ needs.build-image.outputs.base_ref }}
+          BASE_SHA: ${{ needs.build-image.outputs.base_sha }}
         run: |
           set -euo pipefail
           if [[ "$BASE_IMAGE_MODE" == separate ]]; then
             export RR_IMAGE="$BASE_IMAGE_NAME"
           fi
-          git fetch --no-tags origin "${{ needs.build-image.outputs.base_ref }}"
+          # Collect the base commit pinned by build-image, which the image was chosen for.
+          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$BASE_SHA"
+          git update-ref "refs/remotes/origin/${BASE_REF}" "$BASE_SHA"
           mkdir -p .tmp/comparison/outputs
           run_dir_file=".tmp/comparison/outputs/base-run-dir.txt"
           scripts/compare collect base \
