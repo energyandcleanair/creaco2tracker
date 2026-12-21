@@ -1,9 +1,7 @@
-# Pinned by digest: Ubuntu 26.04 (resolute), R 4.6.2, the same OS and R as rr.Dockerfile.
-# This image is amd64 only, so on Apple silicon it runs under x86 emulation.
+# Same Ubuntu and R as rr.Dockerfile, pinned by digest. amd64 only.
 FROM ghcr.io/rocker-org/devcontainer/tidyverse:4.6@sha256:19a7800a60cfb154158886794ea334b976ffb6a3764fca4d37935a5b4a42ddd6
 
-# The base image sets CRAN to the Posit Package Manager binary repository for its own
-# Ubuntu release. Stop the build if CRAN and /etc/os-release disagree.
+# CRAN (set by the base image) must serve binaries for this image's Ubuntu release.
 RUN . /etc/os-release && \
     if ! echo "$CRAN" | grep -q "/__linux__/${VERSION_CODENAME}/"; then \
         echo "CRAN=$CRAN does not match Ubuntu $VERSION_CODENAME" >&2; \

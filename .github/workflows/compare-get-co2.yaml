@@ -81,18 +81,13 @@ jobs:
           BASE_SHA="$(git rev-parse "origin/${BASE_REF}^{commit}")"
           echo "base_sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
 
-          # The base version runs in its own rr image when its image definition differs from
-          # the target's, so a comparison also covers changes to the runtime image. The
-          # definition is the image files plus DESCRIPTION's dependency fields.
+          # The base version runs in its own rr image when the files that define the image
+          # differ between base and target.
           image_definition() {
-            local ref="$1"
             local file
-            for file in rr.Dockerfile scripts/install-image-deps.R; do
-              git rev-parse -q --verify "${ref}:${file}" || echo "missing:${file}"
+            for file in rr.Dockerfile scripts/install-image-deps.R DESCRIPTION; do
+              git rev-parse -q --verify "$1:${file}" || echo "missing:${file}"
             done
-            git show "${ref}:DESCRIPTION" | awk '
-              /^[^[:space:]]+:/ { keep = ($0 ~ /^(Depends|Imports|Suggests|LinkingTo|Remotes):/) }
-              keep' | sha256sum
           }
           base_definition="$(image_definition "$BASE_SHA")"
           if [[ "$base_definition" == "$(image_definition HEAD)" ]]; then
@@ -199,8 +194,6 @@ jobs:
             printf 'EIA_API_KEY=%s\n' "$EIA_API_KEY"
           } > .Renviron
 
-      # The base image key is part of the cache key, so a cached base run is only reused
-      # for the same runtime image.
       - name: Cache base get_co2 run
         uses: actions/cache@v4
         with:
@@ -240,8 +233,6 @@ jobs:
           path: .tmp/rr-image/creaco2tracker-base-rr.tar
           key: ${{ runner.os }}-rr-base-image-${{ needs.build-image.outputs.base_image_key }}
 
-      # Builds the base commit's own rr.Dockerfile, so the base version runs in the image it
-      # ships with rather than the target's.
       - name: Load or build base rr runtime image
         id: base-image
         if: needs.build-image.outputs.base_image_mode == 'separate'
@@ -252,12 +243,13 @@ jobs:
         run: |
           set -euo pipefail
           image_tar=.tmp/rr-image/creaco2tracker-base-rr.tar
-          if [[ -s "$image_tar" ]] && podman load -i "$image_tar"; then
+          if [[ -s "$image_tar" ]]; then
+            podman load -i "$image_tar"
             exit 0
           fi
-          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$BASE_SHA"
+          git fetch --no-tags origin "$BASE_SHA"
           base_src=.tmp/base-image-src
-          rm -rf "$base_src" "$image_tar"
+          rm -rf "$base_src"
           mkdir -p "$base_src" .tmp/rr-image
           git archive "$BASE_SHA" | tar -x -C "$base_src"
           podman build \
@@ -291,8 +283,8 @@ jobs:
           if [[ "$BASE_IMAGE_MODE" == separate ]]; then
             export RR_IMAGE="$BASE_IMAGE_NAME"
           fi
-          # Collect the base commit pinned by build-image, which the image was chosen for.
-          git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$BASE_SHA"
+          # Collect the base commit that build-image chose the image for.
+          git fetch --no-tags origin "$BASE_SHA"
           git update-ref "refs/remotes/origin/${BASE_REF}" "$BASE_SHA"
           mkdir -p .tmp/comparison/outputs
           run_dir_file=".tmp/comparison/outputs/base-run-dir.txt"

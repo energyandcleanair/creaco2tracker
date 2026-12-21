@@ -1,14 +1,10 @@
 # syntax=docker/dockerfile:1.6
 
-# Multi-arch (amd64 + arm64), so the image runs natively on Apple silicon rather than
-# under x86 emulation, where arrow crashes on load. Pinned by digest: Ubuntu 26.04
-# (resolute), R 4.6.2. Rocker's version tags carry no OS suffix and move to new Ubuntu
-# releases, so update the digest deliberately.
+# Multi-arch, so it runs natively on Apple silicon. Ubuntu 26.04, R 4.6.2, pinned by digest
+# because Rocker's version tags move to new Ubuntu releases.
 FROM docker.io/rocker/tidyverse:4.6@sha256:9241ac461c924334777dd3fb047c6e5e0fd1435a85acc171f1a32836861d0a69
 
-# The base image sets CRAN to the Posit Package Manager binary repository for its own
-# Ubuntu release. Binaries built for another release link against missing system
-# libraries, so stop the build if CRAN and /etc/os-release disagree.
+# CRAN (set by the base image) must serve binaries for this image's Ubuntu release.
 RUN . /etc/os-release && \
     if ! echo "$CRAN" | grep -q "/__linux__/${VERSION_CODENAME}/"; then \
         echo "CRAN=$CRAN does not match Ubuntu $VERSION_CODENAME" >&2; \
