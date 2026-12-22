@@ -4,6 +4,7 @@ test_that("collect_oil queries yearly oil data once per oil SIEC code", {
   yearly_calls <- list()
 
   monthly_stub <- tibble::tibble(
+    geo = "DE",
     siec = "TOTAL",
     nrg_bal = "GID_OBS",
     time = as.Date("2024-01-01"),
@@ -59,4 +60,26 @@ test_that("collect_oil queries yearly oil data once per oil SIEC code", {
     )
   )
   expect_named(out, c("monthly", "yearly"))
+})
+
+test_that("a calculated oil balance does not count as a reported delivery", {
+  dates <- as.Date(c("2026-08-01", "2026-09-01"))
+  monthly <- tibble::tibble(
+    geo = "EU27_2020", siec = SIEC_OIL_PRODUCTS, unit = EUROSTAT_UNIT_THOUSAND_TONNES,
+    nrg_bal = c("GID_OBS", "GID_OBS", "GID_CAL"), time = dates[c(1, 2, 2)],
+    values = c(80, 0, 90)
+  )
+  local_mocked_bindings(
+    get_eurostat_from_code = function(code, ...) {
+      if (code == "nrg_cb_oilm") monthly else monthly[1, ]
+    },
+    fill_oil_non_energy_use_yearly = identity,
+    fill_oil_non_energy_use_monthly = function(yearly, monthly) monthly,
+    add_oil_transport = function(monthly, yearly) monthly,
+    add_iso2 = function(x) dplyr::mutate(x, iso2 = "EU")
+  )
+
+  result <- collect_oil()$monthly
+  expect_equal(result$values[result$nrg_bal == "GID_OBS"], c(80, 90))
+  expect_equal(attr(result, "eu_reported_balances")$time, dates[1])
 })

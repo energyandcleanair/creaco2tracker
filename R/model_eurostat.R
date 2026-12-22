@@ -112,6 +112,7 @@ get_eurostat_cons <- function(
 
   # Process data
   solid_monthly <- process_solid_monthly(cons_raw_solid$monthly, pwr_generation)
+  gas_monthly <- process_gas_monthly(cons_raw_gas$monthly, pwr_generation)
   if (!is_null_or_empty(diagnostics_folder)) {
     readr::write_csv(attr(solid_monthly, "coal_eu_completeness"),
       file.path(diagnostics_folder, "coal_eu_completeness.csv"))
@@ -121,8 +122,7 @@ get_eurostat_cons <- function(
       oil = process_oil_monthly(cons_raw_oil$monthly),
       solid = solid_monthly %>%
         eurostat_split_solid_elec_others(),
-      gas = process_gas_monthly(cons_raw_gas$monthly, pwr_generation = pwr_generation) %>%
-        eurostat_split_elec_others()
+      gas = eurostat_split_elec_others(gas_monthly)
     ) %>%
       bind_rows() %>%
       aggregate() %>%
@@ -153,8 +153,9 @@ get_eurostat_cons <- function(
     paste(reported_solid$iso2, reported_solid$time) %in% disputed_key
   reported_solid$values[disputed_row] <- NA_real_
   attr(reported_solid, "coal_coking_resolved") <- TRUE
-  attr(cons_monthly, "coal_reported_monthly") <- reported_solid %>%
+  solid_reported_monthly <- reported_solid %>%
     process_solid_monthly(pwr_generation) %>% eurostat_split_solid_elec_others()
+  attr(cons_monthly, "coal_reported_monthly") <- solid_reported_monthly
 
   # Check that there is no na value
   if (
@@ -253,7 +254,54 @@ get_eurostat_cons <- function(
   attr(cons, "coal_unallocated_sector") <- coal_unallocated_sector
   attr(cons, "coal_allocation") <- coal_allocation
   attr(cons, "coal_coking_provenance") <- coking$diagnostics
+  attr(cons, "eu_monthly_observations") <- eu_monthly_consumption_observations(
+    cons_combined, solid_reported_monthly, gas_monthly,
+    attr(cons_raw_gas$monthly, "eu_reported_balances"),
+    attr(cons_raw_oil$monthly, "eu_reported_balances")
+  )
   return(cons)
+}
+
+eu_monthly_consumption_observations <- function(
+  combined, solid_reported, gas_monthly, gas_balances, oil_balances
+) {
+  keys <- c("time", "fuel", "sector", "siec", "unit")
+  balance_keys <- c("time", "siec", "unit", "nrg_bal")
+  units <- c(EUROSTAT_UNIT_THOUSAND_TONNES, EUROSTAT_UNIT_TJ_GCV)
+  monthly <- combined %>%
+    filter(iso2 == "EU", source == "monthly", unit %in% units, is.finite(values))
+
+  solid <- monthly %>%
+    filter(!fuel %in% c(FUEL_GAS, FUEL_OIL)) %>%
+    semi_join(filter(solid_reported, iso2 == "EU", is.finite(values)), by = keys)
+  # When reported coke is entirely outside power, the resolution can relabel
+  # its unallocated total without changing the recorded consumption.
+  coke_others <- solid_reported %>%
+    filter(iso2 == "EU", fuel == FUEL_COKE, sector == SECTOR_UNKNOWN, is.finite(values)) %>%
+    mutate(sector = SECTOR_OTHERS)
+  coke <- monthly %>% semi_join(coke_others, by = c(keys, "values"))
+
+  gas <- gas_monthly %>%
+    filter(iso2 == "EU", is.finite(values)) %>%
+    mutate(nrg_bal = if_else(sector == SECTOR_ELEC, NRG_BAL_TI_EHG_MAP, NRG_BAL_IC_OBS)) %>%
+    semi_join(gas_balances, by = balance_keys)
+  # The residual outside power requires both measured balances.
+  gas_others <- gas %>%
+    group_by(time, fuel, siec, unit) %>%
+    filter(all(c(SECTOR_ALL, SECTOR_ELEC) %in% sector)) %>%
+    ungroup() %>%
+    mutate(sector = SECTOR_OTHERS) %>%
+    distinct(across(all_of(keys)))
+  gas <- monthly %>% filter(fuel == FUEL_GAS) %>%
+    semi_join(bind_rows(gas, gas_others), by = keys)
+
+  # Oil transport uses annual shares applied to observed monthly deliveries.
+  oil <- monthly %>% filter(fuel == FUEL_OIL) %>%
+    mutate(nrg_bal = if_else(sector == SECTOR_ELEC, NRG_BAL_TI_EHG_MAP, "GID_OBS")) %>%
+    semi_join(oil_balances, by = balance_keys)
+
+  bind_rows(solid, coke, gas, oil) %>%
+    distinct(date = time, fuel, sector, unit = "t")
 }
 
 #' Record whether downstream annual data resolves missing monthly coal components

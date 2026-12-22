@@ -130,6 +130,9 @@ get_co2 <- function(
       use_cache = use_cache
     )
   })
+  observation_cutoffs <- eu_tail_observation_cutoffs(
+    attr(eurostat_cons, "eu_monthly_observations"), co2_unprojected, date_to
+  )
 
   # Project and impute data until now using various methods
   # We need to have all EU countries there as some EU imputation
@@ -203,7 +206,7 @@ get_co2 <- function(
   total_component_completeness <- attr(co2, "total_component_completeness")
 
   # Improve latest EU months using validated tail-estimate submodels.
-  co2 <- stabilise_eu_tail_estimates(co2)
+  co2 <- stabilise_eu_tail_estimates(co2, observation_cutoffs = observation_cutoffs)
   .pipeline_snapshot(co2, "tail")
   if (!is_null_or_empty(diagnostics_folder)) {
     for (name in c("fuel_completeness", "total_component_completeness")) {
@@ -212,7 +215,7 @@ get_co2 <- function(
         readr::write_csv(diagnostic, file.path(diagnostics_folder, paste0(name, ".csv")))
       }
     }
-    for (name in c("eu_tail_country_coverage", "eu_tail_adjustments")) {
+    for (name in c("eu_tail_country_coverage", "eu_tail_observation_cutoffs", "eu_tail_adjustments")) {
       if (!is.null(attr(co2, name))) {
         readr::write_csv(attr(co2, name), file.path(diagnostics_folder, paste0(name, ".csv")))
       }

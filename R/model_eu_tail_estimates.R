@@ -20,6 +20,9 @@
 #'
 #' In the end this may replace EU (`iso2 == "EU"`) `value` rows for the latest
 #' `tail_months`, keyed by `date`, `fuel`, `sector`, `estimate`, and `unit`.
+#' A series with monthly observations can only be adjusted after its latest
+#' observed month. Direct total replacements respect the latest observation
+#' among their components.
 #' Country rows are never replaced by this wrapper.
 #'
 #' @param co2 CO2 data with `iso2`, `date`, `fuel`, `sector`, `estimate`,
@@ -38,6 +41,7 @@
 #' @param seasonal_min_history_points Minimum observations required for the
 #'   Holt-Winters holdout forecast.
 #' @param seasonal_min_ratio,seasonal_max_ratio Bounds for accepted YoY ratios.
+#' @param observation_cutoffs Latest observed month by fuel, sector and unit.
 #' @return A CO2 data frame with selected EU tail values replaced.
 #' @noRd
 stabilise_eu_tail_estimates <- function(
@@ -50,7 +54,8 @@ stabilise_eu_tail_estimates <- function(
   seasonal_improvement_margin = 1,
   seasonal_min_history_points = 24,
   seasonal_min_ratio = 0.5,
-  seasonal_max_ratio = 1.5
+  seasonal_max_ratio = 1.5,
+  observation_cutoffs = NULL
 ) {
   country_sum_adjustments <- select_eu_tail_country_sum_adjustments(
     co2,
@@ -69,11 +74,47 @@ stabilise_eu_tail_estimates <- function(
     max_ratio = seasonal_max_ratio
   )
 
-  adjustments <- bind_rows(seasonal_yoy_adjustments, country_sum_adjustments)
+  adjustments <- bind_rows(seasonal_yoy_adjustments, country_sum_adjustments) %>%
+    restrict_eu_tail_to_projected_months(observation_cutoffs)
   result <- apply_selected_eu_tail_adjustments(co2, adjustments)
   attr(result, "eu_tail_country_coverage") <- attr(country_sum_adjustments, "country_coverage")
+  attr(result, "eu_tail_observation_cutoffs") <- observation_cutoffs
   attr(result, "eu_tail_adjustments") <- adjustments
   result
+}
+
+eu_tail_observation_cutoffs <- function(observations, co2_unprojected, date_to) {
+  if (is.null(observations)) return(NULL)
+
+  last_month <- lubridate::floor_date(as.Date(date_to %||% Sys.Date()), "month")
+  keys <- c("date", "fuel", "sector", "unit")
+  usable <- co2_unprojected %>%
+    filter(iso2 == "EU", date <= last_month, is.finite(value)) %>%
+    semi_join(observations, by = keys) %>%
+    select(all_of(keys)) %>%
+    mutate(fuel = if_else(fuel == FUEL_PEAT, FUEL_COAL, fuel))
+
+  # Oil outside power/transport is the residual of the oil balance.
+  oil_residual <- usable %>% filter(fuel == FUEL_OIL, sector == SECTOR_ALL) %>%
+    mutate(sector = SECTOR_OTHERS)
+
+  # A direct aggregate replacement would otherwise bypass component protection.
+  fuel_totals <- usable %>% mutate(sector = SECTOR_ALL)
+  all_fuels <- fuel_totals %>% mutate(fuel = FUEL_TOTAL)
+  bind_rows(usable, oil_residual, fuel_totals, all_fuels) %>%
+    group_by(fuel, sector, unit) %>%
+    summarise(last_observed_month = max(date), .groups = "drop")
+}
+
+restrict_eu_tail_to_projected_months <- function(adjustments, observation_cutoffs) {
+  if (is.null(observation_cutoffs)) return(adjustments)
+
+  adjustments %>%
+    left_join(observation_cutoffs, by = c("fuel", "sector", "unit"),
+      relationship = "many-to-one") %>%
+    filter(is.na(last_observed_month) |
+      lubridate::floor_date(date, "month") > last_observed_month) %>%
+    select(-last_observed_month)
 }
 
 #' Return an empty EU-tail adjustment table
@@ -146,6 +187,7 @@ select_eu_tail_country_sum_adjustments <- function(
       .row_id = row_number(),
       .month = lubridate::floor_date(as.Date(date), "month")
     )
+  tail_start <- max(co2_work$.month, na.rm = TRUE) %m-% months(tail_months - 1)
 
   group_cols <- c("fuel", "sector", "unit")
   members <- get_eu_iso2s(include_eu = FALSE)
@@ -167,12 +209,7 @@ select_eu_tail_country_sum_adjustments <- function(
 
   central_check_data <- eu_central %>%
     left_join(country_sums_central, by = c("date", ".month", group_cols)) %>%
-    group_by(across(all_of(group_cols))) %>%
-    mutate(
-      .tail_start = max(.month, na.rm = TRUE) %m-% months(tail_months - 1),
-      .is_tail_month = .month >= .tail_start
-    ) %>%
-    ungroup()
+    mutate(.is_tail_month = .month >= tail_start)
   coverage <- central_check_data %>% transmute(
     date, fuel, sector, unit, eu_value, country_sum, n_countries, complete_members,
     requires_complete_members = fuel %in% c(FUEL_COAL, FUEL_TOTAL),

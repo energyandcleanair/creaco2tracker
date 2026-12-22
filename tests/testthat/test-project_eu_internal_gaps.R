@@ -297,10 +297,15 @@ test_that("stabilise_eu_tail_estimates applies validated country-sum tail adjust
     country_rows
   )
 
+  # A discontinued series cannot define its own adjustment window.
+  stale <- co2 %>%
+    filter(date <= as.Date("2025-06-01")) %>%
+    mutate(fuel = FUEL_OIL, sector = SECTOR_ELEC,
+      value = if_else(iso2 != "EU" & date >= as.Date("2025-05-01"), 55, value))
   result <- stabilise_eu_tail_estimates(
-    co2,
+    bind_rows(co2, stale),
     country_sum_min_countries = 2,
-    country_sum_min_points = 6,
+    country_sum_min_points = 4,
     tail_months = 2
   )
 
@@ -311,6 +316,7 @@ test_that("stabilise_eu_tail_estimates applies validated country-sum tail adjust
       pull(value),
     c(140, 160)
   )
+  expect_equal(filter(result, iso2 == "EU", fuel == FUEL_OIL)$value, rep(100, 6))
 })
 
 test_that("country-sum submodel selects no tail adjustments when history disagrees", {
@@ -674,4 +680,69 @@ test_that("stabilise_eu_tail_estimates keeps selected total adjustments after re
       pull(value),
     c(140, 160)
   )
+})
+
+test_that("daily tail adjustments preserve each series through its last observed month", {
+  months <- as.Date(c("2026-08-01", "2026-09-01", "2026-10-01", "2026-11-01"))
+  unprojected <- bind_rows(
+    tibble(iso2 = "EU", date = months, fuel = FUEL_GAS,
+      sector = SECTOR_OTHERS, unit = "t", value = c(10, 10, NA, 10)),
+    tibble(iso2 = "EU", date = months[1], fuel = FUEL_OIL,
+      sector = SECTOR_ALL, unit = "t", value = 40)
+  )
+  observations <- unprojected %>% select(-iso2, -value)
+  cutoffs <- eu_tail_observation_cutoffs(observations, unprojected, "2026-10-31")
+
+  co2 <- tidyr::crossing(
+    iso2 = "EU", date = months[1:3] + 14L, estimate = c("central", "lower", "upper"),
+    fuel = c(FUEL_GAS, FUEL_OIL), sector = SECTOR_OTHERS, unit = "t", value = 10
+  ) %>% add_total_co2()
+  candidates <- function(data, model, priority, value) {
+    data %>% mutate(
+      value = .env$value,
+      adjustment_model = model,
+      adjustment_priority = priority
+    )
+  }
+  local_mocked_bindings(
+    select_eu_tail_seasonal_yoy_adjustments = function(co2, ...) {
+      candidates(filter(co2, fuel == FUEL_GAS), "seasonal_yoy", 10L, 11)
+    },
+    select_eu_tail_country_sum_adjustments = function(co2, ...) {
+      candidates(filter(co2, fuel != FUEL_GAS), "country_sum", 20L, 12)
+    }
+  )
+
+  result <- stabilise_eu_tail_estimates(co2, observation_cutoffs = cutoffs)
+  expect_equal(
+    result %>% filter(estimate == "central") %>%
+      arrange(fuel, date) %>% pull(value),
+    c(10, 10, 11, 10, 12, 12, 20, 22, 12)
+  )
+  expect_true(all(result$value[result$fuel == FUEL_GAS & result$date < months[3]] == 10))
+  expect_equal(attr(result, "eu_tail_observation_cutoffs"), cutoffs)
+})
+
+test_that("monthly fuel observations require observed source balances", {
+  september <- as.Date("2026-09-01")
+  october <- as.Date("2026-10-01")
+  combined <- tibble(
+    iso2 = "EU", time = c(september, september, october, october),
+    sector = c(SECTOR_ELEC, SECTOR_OTHERS, SECTOR_ELEC, SECTOR_OTHERS),
+    fuel = FUEL_GAS, siec = SIEC_NATURAL_GAS, unit = EUROSTAT_UNIT_TJ_GCV,
+    values = 10, source = c("monthly", "monthly", "yearly", "monthly")
+  )
+  gas_monthly <- combined %>%
+    mutate(sector = if_else(sector == SECTOR_OTHERS, SECTOR_ALL, sector))
+  gas_balances <- tibble(
+    time = c(september, october), siec = SIEC_NATURAL_GAS,
+    unit = EUROSTAT_UNIT_TJ_GCV, nrg_bal = NRG_BAL_TI_EHG_MAP
+  )
+
+  observations <- eu_monthly_consumption_observations(
+    combined, combined[0, ], gas_monthly, gas_balances, gas_balances[0, ]
+  )
+  expect_equal(observations, tibble(
+    date = september, fuel = FUEL_GAS, sector = SECTOR_ELEC, unit = "t"
+  ))
 })
