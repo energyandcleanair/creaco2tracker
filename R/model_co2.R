@@ -130,7 +130,7 @@ get_co2 <- function(
       use_cache = use_cache
     )
   })
-  observation_cutoffs <- eu_tail_observation_cutoffs(
+  observation_protection <- eu_tail_observation_protection(
     attr(eurostat_cons, "eu_monthly_observations"), co2_unprojected, date_to
   )
 
@@ -206,7 +206,7 @@ get_co2 <- function(
   total_component_completeness <- attr(co2, "total_component_completeness")
 
   # Improve latest EU months using validated tail-estimate submodels.
-  co2 <- stabilise_eu_tail_estimates(co2, observation_cutoffs = observation_cutoffs)
+  co2 <- stabilise_eu_tail_estimates(co2, observation_protection = observation_protection)
   .pipeline_snapshot(co2, "tail")
   if (!is_null_or_empty(diagnostics_folder)) {
     for (name in c("fuel_completeness", "total_component_completeness")) {

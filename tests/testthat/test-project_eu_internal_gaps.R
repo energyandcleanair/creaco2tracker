@@ -691,7 +691,7 @@ test_that("daily tail adjustments preserve each series through its last observed
       sector = SECTOR_ALL, unit = "t", value = 40)
   )
   observations <- unprojected %>% select(-iso2, -value)
-  cutoffs <- eu_tail_observation_cutoffs(observations, unprojected, "2026-10-31")
+  protection <- eu_tail_observation_protection(observations, unprojected, "2026-10-31")
 
   co2 <- tidyr::crossing(
     iso2 = "EU", date = months[1:3] + 14L, estimate = c("central", "lower", "upper"),
@@ -713,14 +713,52 @@ test_that("daily tail adjustments preserve each series through its last observed
     }
   )
 
-  result <- stabilise_eu_tail_estimates(co2, observation_cutoffs = cutoffs)
+  result <- stabilise_eu_tail_estimates(co2, observation_protection = protection)
   expect_equal(
     result %>% filter(estimate == "central") %>%
       arrange(fuel, date) %>% pull(value),
     c(10, 10, 11, 10, 12, 12, 20, 22, 12)
   )
   expect_true(all(result$value[result$fuel == FUEL_GAS & result$date < months[3]] == 10))
-  expect_equal(attr(result, "eu_tail_observation_cutoffs"), cutoffs)
+  expect_equal(attr(result, "eu_tail_observation_cutoffs"), protection$cutoffs)
+})
+
+test_that("a reported oil total keeps the sector split fixed through the tail adjustment", {
+  months <- seq.Date(as.Date("2025-11-01"), as.Date("2026-10-01"), by = "month")
+  september <- as.Date("2026-09-01")
+  october <- as.Date("2026-10-01")
+  unprojected <- tibble(
+    iso2 = "EU", date = september, fuel = FUEL_OIL, sector = SECTOR_ALL,
+    unit = "t", value = 100
+  )
+  observations <- unprojected %>% select(-iso2, -value)
+  protection <- eu_tail_observation_protection(observations, unprojected, october)
+
+  members <- get_eu_iso2s(include_eu = FALSE)
+  co2 <- tidyr::crossing(
+    date = months + 14L, iso2 = c("EU", members),
+    estimate = c("central", "lower", "upper"), sector = c(SECTOR_ELEC, SECTOR_OTHERS)
+  ) %>%
+    mutate(
+      fuel = FUEL_OIL, unit = "t",
+      value = case_when(
+        sector == SECTOR_OTHERS ~ 80,
+        iso2 != "EU" & date >= september ~ 30,
+        TRUE ~ 20
+      ),
+      value = value / if_else(iso2 == "EU", 1L, length(members))
+    ) %>%
+    add_total_co2()
+
+  result <- stabilise_eu_tail_estimates(co2, observation_protection = protection)
+
+  expect_equal(
+    result %>%
+      filter(iso2 == "EU", estimate == "central", date >= september) %>%
+      arrange(date, sector) %>%
+      pull(value),
+    c(100, 20, 80, 110, 30, 80)
+  )
 })
 
 test_that("monthly fuel observations require observed source balances", {
