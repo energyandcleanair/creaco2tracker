@@ -1,0 +1,153 @@
+local_entsog_cache_dir <- function() {
+  cache_dir <- tempfile("entsog-client-test-")
+  dir.create(cache_dir, recursive = TRUE)
+  withr::local_options(
+    list(creaco2tracker.cache_dir = cache_dir),
+    .local_envir = parent.frame()
+  )
+  cache_dir
+}
+
+write_entsog_bundle <- function(
+  filepath,
+  date = as.Date(c(
+    "2022-12-31",
+    "2023-01-01",
+    "2023-01-02",
+    "2023-01-03",
+    "2023-01-04"
+  )),
+  type = c("crossborder", "crossborder", "storage", "transmission", "production"),
+  departure_iso2 = c("NL", "NL", "DE", "DE", "NO"),
+  destination_iso2 = c("DE", "DE", "DE", "DE", "DE"),
+  value_m3 = c(1, 2, 0, 4, 5),
+  value_tonne = c(1, 2, 0, 4, 5),
+  commodity = "natural_gas"
+) {
+  arrow::write_parquet(
+    tibble(
+      date = date,
+      type = type,
+      commodity = commodity,
+      departure_iso2 = departure_iso2,
+      destination_iso2 = destination_iso2,
+      value_m3 = value_m3,
+      value_mwh = value_m3,
+      value_tonne = value_tonne
+    ),
+    filepath
+  )
+}
+
+local_entsog_download_mock <- function(source_path, calls, fail = FALSE) {
+  local_mocked_bindings(
+    download.file = function(url, destfile, mode, quiet, ...) {
+      calls$count <- calls$count + 1L
+      calls$url <- url
+
+      if (fail) {
+        stop("simulated download failure")
+      }
+
+      file.copy(source_path, destfile, overwrite = TRUE)
+      0L
+    },
+    .package = "utils",
+    .env = parent.frame()
+  )
+}
+
+test_that("entsog.get_flows filters types, dates, and zero-tonne rows", {
+  local_entsog_cache_dir()
+  source_path <- tempfile(fileext = ".parquet")
+  write_entsog_bundle(source_path)
+  calls <- new.env(parent = emptyenv())
+  calls$count <- 0L
+  local_entsog_download_mock(source_path, calls)
+
+  result <- entsog.get_flows(
+    date_from = "2023-01-01",
+    date_to = "2023-01-03",
+    use_cache = FALSE
+  ) %>%
+    arrange(.data$date)
+
+  expect_equal(calls$count, 1L)
+  expect_match(calls$url, "entsog-based-gas-flows/current/entsog-based-gas-flows\\.parquet$")
+  expect_equal(result$date, as.Date("2023-01-01"))
+  expect_equal(result$type, "crossborder")
+  expect_equal(result$value_m3, 2)
+})
+
+test_that("entsog.get_flows rejects a parquet missing required columns", {
+  local_entsog_cache_dir()
+  source_path <- tempfile(fileext = ".parquet")
+  arrow::write_parquet(tibble(date = as.Date("2023-01-01"), value_m3 = 1), source_path)
+  calls <- new.env(parent = emptyenv())
+  calls$count <- 0L
+  local_entsog_download_mock(source_path, calls)
+
+  expect_error(
+    entsog.get_flows("2023-01-01", "2023-01-03", use_cache = FALSE),
+    "missing required columns"
+  )
+})
+
+test_that("entsog.get_flows reuses a cache fetched today", {
+  cache_dir <- local_entsog_cache_dir()
+  source_path <- tempfile(fileext = ".parquet")
+  write_entsog_bundle(source_path)
+  calls <- new.env(parent = emptyenv())
+  calls$count <- 0L
+  local_entsog_download_mock(source_path, calls)
+
+  entsog.get_flows("2023-01-01", "2023-01-03")
+  entsog.get_flows("2023-01-01", "2023-01-03")
+
+  expect_equal(calls$count, 1L)
+  expect_true(file.exists(file.path(cache_dir, ENTSOG_FLOW_PARQUET_CACHE_FILENAME)))
+})
+
+test_that("entsog.get_flows refreshes a cache fetched before today", {
+  cache_dir <- local_entsog_cache_dir()
+  source_path <- tempfile(fileext = ".parquet")
+  write_entsog_bundle(source_path)
+  calls <- new.env(parent = emptyenv())
+  calls$count <- 0L
+  local_entsog_download_mock(source_path, calls)
+
+  entsog.get_flows("2023-01-01", "2023-01-03")
+  cache_path <- file.path(cache_dir, ENTSOG_FLOW_PARQUET_CACHE_FILENAME)
+  Sys.setFileTime(cache_path, Sys.time() - 2 * 24 * 60 * 60)
+  entsog.get_flows("2023-01-01", "2023-01-03")
+
+  expect_equal(calls$count, 2L)
+})
+
+test_that("gas_data_access_get_entsog_flow still applies source masking", {
+  local_entsog_cache_dir()
+  source_path <- tempfile(fileext = ".parquet")
+  write_entsog_bundle(
+    source_path,
+    date = as.Date(c("2024-01-01", "2024-01-02", "2024-01-03")),
+    type = c("consumption", "storage", "production"),
+    departure_iso2 = c("DE", "DE", "DE"),
+    destination_iso2 = c("DE", "DE", "DE"),
+    value_m3 = c(1, 2, 3),
+    value_tonne = c(1, 2, 3)
+  )
+  calls <- new.env(parent = emptyenv())
+  calls$count <- 0L
+  local_entsog_download_mock(source_path, calls)
+
+  masked <- gas_data_access_get_entsog_flow(
+    years = 2024,
+    use_cache = FALSE,
+    data_masking = list(
+      entsog_flow_raw = list(type = c("storage", "production"))
+    )
+  )
+
+  expect_equal(masked$type, "consumption")
+  expect_equal(masked$value_m3, 1)
+})
