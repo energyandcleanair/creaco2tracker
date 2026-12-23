@@ -127,13 +127,15 @@ nowcast_accuracy_holdout_rule <- function() {
 
 
 .nowcast_accuracy_normalise_monthly_co2 <- function(data, layer_id = NA_character_) {
-  required <- c("iso2", "date", "fuel", "sector", "value")
-  missing_cols <- setdiff(required, names(data))
-  if (length(missing_cols) > 0) {
+  keys <- c("iso2", "date", "fuel", "sector")
+  missing_keys <- setdiff(keys, names(data))
+  has_value <- "value" %in% names(data)
+  has_value_mt <- "value_mt" %in% names(data)
+  if (length(missing_keys) > 0 || (!has_value && !has_value_mt)) {
     stop(
       paste0(
         "CO2 table is missing required columns: ",
-        paste(missing_cols, collapse = ", ")
+        paste(c(missing_keys, if (!has_value && !has_value_mt) "value or value_mt"), collapse = ", ")
       ),
       call. = FALSE
     )
@@ -149,9 +151,16 @@ nowcast_accuracy_holdout_rule <- function() {
       sector = as.character(.data$sector),
       estimate = if (has_estimate) as.character(.data$estimate) else "central",
       unit = if (has_unit) as.character(.data$unit) else "t",
-      value_mt = .nowcast_accuracy_value_mt(.data$value, .data$unit)
-    ) %>%
-    dplyr::filter(.data$estimate == "central") %>%
+      value_mt = if (has_value_mt) {
+        as.numeric(.data$value_mt)
+      } else {
+        .nowcast_accuracy_value_mt(.data$value, .data$unit)
+      }
+    )
+  if (has_estimate) {
+    out <- dplyr::filter(out, .data$estimate == "central")
+  }
+  out <- out %>%
     dplyr::group_by(.data$iso2, .data$date, .data$fuel, .data$sector) %>%
     dplyr::summarise(
       value_mt = if (all(is.na(.data$value_mt))) {

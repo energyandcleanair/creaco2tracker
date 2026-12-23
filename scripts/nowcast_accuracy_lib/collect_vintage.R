@@ -55,32 +55,6 @@ require_option <- function(opts, name) {
   value
 }
 
-normalise_monthly <- function(data) {
-  required <- c("iso2", "date", "fuel", "sector", "value")
-  missing_cols <- setdiff(required, names(data))
-  if (length(missing_cols) > 0) {
-    return(NULL)
-  }
-  has_estimate <- "estimate" %in% names(data)
-  has_unit <- "unit" %in% names(data)
-  data %>%
-    mutate(
-      date = lubridate::floor_date(as.Date(date), "month"),
-      iso2 = as.character(iso2),
-      fuel = as.character(fuel),
-      sector = as.character(sector),
-      estimate = if (has_estimate) as.character(estimate) else "central",
-      unit = if (has_unit) as.character(unit) else "t",
-      value = as.numeric(value)
-    ) %>%
-    filter(estimate == "central") %>%
-    group_by(iso2, date, fuel, sector, unit) %>%
-    summarise(
-      value = if (all(is.na(value))) NA_real_ else sum(value, na.rm = TRUE),
-      .groups = "drop"
-    )
-}
-
 find_artifact <- function(artifacts_dir, stage) {
   if (!exists("PIPELINE_ARTIFACT_STAGES", inherits = TRUE)) {
     return(NA_character_)
@@ -147,7 +121,7 @@ run_collect <- function(opts) {
     " with matching data_masking_as_of() and date_to"
   )
   published <- do.call(get_co2, get_co2_args)
-  published_monthly <- normalise_monthly(published)
+  published_monthly <- .nowcast_accuracy_normalise_monthly_co2(published, layer_id = "final")
   write_layer(published_monthly, file.path(output_dir, "layer_final.parquet"))
 
   for (i in seq_len(nrow(LAYER_CATALOG))) {
@@ -159,7 +133,10 @@ run_collect <- function(opts) {
     table <- if (is.na(path)) {
       NULL
     } else {
-      normalise_monthly(arrow::read_parquet(path))
+      .nowcast_accuracy_normalise_monthly_co2(
+        arrow::read_parquet(path),
+        layer_id = row$layer_id
+      )
     }
     if (!is.null(table)) {
       write_layer(table, file.path(output_dir, paste0("layer_", row$layer_id, ".parquet")))

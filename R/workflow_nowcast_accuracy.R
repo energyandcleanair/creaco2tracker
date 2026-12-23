@@ -111,11 +111,7 @@ build_nowcast_accuracy_report <- function(
     if (is.null(table)) {
       return(NULL)
     }
-    normalised <- tryCatch(
-      .nowcast_accuracy_normalise_monthly_co2(table, layer_id = row$layer_id),
-      error = function(e) NULL
-    )
-    normalised
+    .nowcast_accuracy_normalise_monthly_co2(table, layer_id = row$layer_id)
   })
   names(layers) <- catalog$layer_id
   layers

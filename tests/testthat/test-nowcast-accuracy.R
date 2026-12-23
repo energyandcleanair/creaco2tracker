@@ -66,6 +66,21 @@ test_that("CI vintage selection is deterministic and stratified by quarter", {
 })
 
 
+test_that("monthly CO2 normalisation is idempotent for value_mt tables", {
+  raw <- fixture_monthly("2023-03-01", value = 2e6)
+  once <- ns(".nowcast_accuracy_normalise_monthly_co2")(raw, "final")
+  twice <- ns(".nowcast_accuracy_normalise_monthly_co2")(once, "final")
+  expect_equal(once$value_mt, 2)
+  expect_equal(twice$value_mt, 2)
+  expect_false("value" %in% names(once))
+
+  known <- ns(".nowcast_accuracy_identify_final_months")(once, twice)
+  expect_equal(nrow(known), 1)
+  expect_equal(known$value_mt, 2)
+  expect_true(known$is_final)
+})
+
+
 test_that("scoring math reports signed, absolute, and relative error in Mt CO2", {
   estimated <- fixture_monthly("2023-03-01", value = 2.2e6)
   final <- fixture_monthly("2023-03-01", value = 2.0e6)
