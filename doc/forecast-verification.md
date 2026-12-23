@@ -107,7 +107,9 @@ alone is not.
 
 ## How to run
 
-Locally, after a shared source cache exists:
+`fetch` warms `cache/` by running `scripts/compare_lib/collect_get_co2.R`,
+the same `get_co2()` collector used by `scripts/compare`. Reference and
+vintage jobs then reuse that cache.
 
 ```bash
 scripts/nowcast_accuracy fetch --date-to YYYY-MM-DD
