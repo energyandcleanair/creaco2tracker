@@ -185,7 +185,7 @@ collect_oil <- function(use_cache = FALSE, data_masking = NULL) {
   # Match the original balance so a GID_CAL substitution cannot count as GID_OBS.
   attr(monthly, "eu_reported_balances") <- cons_monthly_raw %>%
     filter(geo == "EU27_2020", unit == EUROSTAT_UNIT_THOUSAND_TONNES,
-      nrg_bal %in% c("GID_OBS", NRG_BAL_TI_EHG_MAP), is.finite(values)) %>%
+      nrg_bal %in% c("GID_OBS", "INTAVI_E", NRG_BAL_TI_EHG_MAP), is.finite(values)) %>%
     semi_join(filter(monthly, iso2 == "EU"), by = c(oil_keys, "values")) %>%
     distinct(across(all_of(oil_keys)))
 

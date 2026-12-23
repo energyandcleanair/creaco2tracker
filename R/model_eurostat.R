@@ -295,9 +295,14 @@ eu_monthly_consumption_observations <- function(
   gas <- monthly %>% filter(fuel == FUEL_GAS) %>%
     semi_join(bind_rows(gas, gas_others), by = keys)
 
-  # Oil transport uses annual shares applied to observed monthly deliveries.
+  # Domestic kerosene uses an annual share of monthly international aviation.
   oil <- monthly %>% filter(fuel == FUEL_OIL) %>%
-    mutate(nrg_bal = if_else(sector == SECTOR_ELEC, NRG_BAL_TI_EHG_MAP, "GID_OBS")) %>%
+    mutate(nrg_bal = case_when(
+      sector == SECTOR_ELEC ~ NRG_BAL_TI_EHG_MAP,
+      sector == SECTOR_TRANSPORT_INTERNATIONAL_AVIATION ~ "INTAVI_E",
+      sector == SECTOR_TRANSPORT_DOMESTIC & siec == SIEC_KEROSENE_XBIO ~ "INTAVI_E",
+      TRUE ~ "GID_OBS"
+    )) %>%
     semi_join(oil_balances, by = balance_keys)
 
   bind_rows(solid, coke, gas, oil) %>%

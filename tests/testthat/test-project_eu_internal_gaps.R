@@ -784,3 +784,45 @@ test_that("monthly fuel observations require observed source balances", {
     date = september, fuel = FUEL_GAS, sector = SECTOR_ELEC, unit = "t"
   ))
 })
+
+test_that("reported aviation stays fixed when aviation and delivery months differ", {
+  september <- as.Date("2026-09-01")
+  october <- as.Date("2026-10-01")
+  aviation <- SECTOR_TRANSPORT_INTERNATIONAL_AVIATION
+  combined <- tidyr::crossing(
+    time = c(september, october), sector = c(aviation, SECTOR_TRANSPORT_DOMESTIC),
+    iso2 = "EU", fuel = FUEL_OIL, siec = SIEC_KEROSENE_XBIO,
+    unit = EUROSTAT_UNIT_THOUSAND_TONNES, values = 100, source = "monthly"
+  )
+  oil_balances <- tibble(
+    time = c(september, october), siec = SIEC_KEROSENE_XBIO,
+    unit = EUROSTAT_UNIT_THOUSAND_TONNES, nrg_bal = c("INTAVI_E", "GID_OBS")
+  )
+  observations <- eu_monthly_consumption_observations(
+    combined, combined[0, ], combined[0, ], oil_balances[0, ], oil_balances
+  )
+  expect_equal(observations$date, rep(september, 2))
+  expect_setequal(observations$sector, c(aviation, SECTOR_TRANSPORT_DOMESTIC))
+
+  unprojected <- combined %>% transmute(iso2, date = time, fuel, sector, unit = "t", value = values)
+  protection <- eu_tail_observation_protection(observations, unprojected, october)
+  members <- get_eu_iso2s(include_eu = FALSE)
+  co2 <- tidyr::crossing(
+    date = seq.Date(as.Date("2025-11-01"), october, by = "month"), iso2 = c("EU", members),
+    estimate = c("central", "lower", "upper"), fuel = FUEL_OIL, sector = aviation, unit = "t"
+  ) %>%
+    mutate(value = case_when(
+      iso2 == "EU" ~ 100,
+      date >= september ~ 120 / length(members),
+      TRUE ~ 100 / length(members)
+    )) %>%
+    add_total_co2()
+
+  result <- stabilise_eu_tail_estimates(co2, observation_protection = protection)
+
+  expect_equal(
+    result %>% filter(iso2 == "EU", sector == aviation, estimate == "central", date >= september) %>%
+      arrange(date) %>% pull(value),
+    c(100, 120)
+  )
+})
