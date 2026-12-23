@@ -1,5 +1,10 @@
 # Fetching owns the original response file; parsing always runs after cache reuse.
+.raw_ensure_parent_dir <- function(path) {
+  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+}
+
 .raw_http_download <- function(url, query, path, max_attempts = 3L, initial_sleep = 1) {
+  .raw_ensure_parent_dir(path)
   for (attempt in seq_len(max_attempts)) {
     result <- tryCatch(
       {
@@ -35,6 +40,7 @@
 
 # Joins CSV responses into one file, keeping the first header and each piece's rows unchanged.
 .raw_concat_csv <- function(pieces, path) {
+  .raw_ensure_parent_dir(path)
   out <- file(path, "wb")
   on.exit(close(out), add = TRUE)
   header <- NULL

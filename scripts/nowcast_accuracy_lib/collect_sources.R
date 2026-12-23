@@ -51,7 +51,7 @@ run_collect <- function(opts) {
   }
 
   cache_dir <- Sys.getenv("CREACO2TRACKER_CACHE_DIR", unset = "cache")
-  dir.create(cache_dir, recursive = TRUE, showWarnings = FALSE)
+  dir.create(file.path(cache_dir, "raw"), recursive = TRUE, showWarnings = FALSE)
   options(creaco2tracker.cache_dir = cache_dir)
 
   message("[collect_sources.R] Loading package")

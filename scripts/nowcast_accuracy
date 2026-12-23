@@ -257,7 +257,7 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     runner.require(root)
     date_to = validate_date(args.date_to or utc_yesterday())
     cache_dir = (root / "cache").resolve()
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "raw").mkdir(parents=True, exist_ok=True)
     script = root / SUPPORT_DIR / "collect_sources.R"
     log(f"Fetching source data once for date_to={date_to}")
     env_work = root
