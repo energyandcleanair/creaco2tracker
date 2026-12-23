@@ -1133,7 +1133,8 @@ trust_run_vintage_analysis <- function() {
     use_cache = TRUE,
     reuse_run_cache = TRUE,
     min_year = min(TRUST_VALIDATION_YEARS) - 1L,
-    render_diagnostic_charts = FALSE
+    render_diagnostic_charts = FALSE,
+    publication_only = FALSE
   )
 
   all_run_co2 <- arrow::read_parquet(paths[["all_run_co2"]])

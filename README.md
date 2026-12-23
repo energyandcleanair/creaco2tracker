@@ -271,10 +271,13 @@ historical CO2 revision-analysis workflow:
 results <- validate_get_co2_revision_analysis()
 ```
 
-This runs `get_co2()` at each unique month-end needed to validate 2020 through 2024 for
-all EU countries plus the EU aggregate, using the default as-of masks. Each validation
-year is compared with the January vintage two years later. Outputs are written by default
-to `diagnostics/get_co2_revision_analysis_2020_2024`.
+For each validation year from 2020 through 2024, this runs `get_co2()` at the September
+month-end for H1 and at the following January month-end for the annual estimate.
+Each year uses the January vintage two years later as its reference. The workflow
+uses the default as-of masks for all EU countries and the EU aggregate, and writes to
+`diagnostics/get_co2_revision_analysis_2020_2024_publication` by default. Set
+`publication_only = FALSE` to evaluate every month and write to the default folder
+without the `_publication` suffix.
 
 Key outputs:
 - `tables/vintage_revision_comparison.csv`: One row per comparable estimate with lag buckets,

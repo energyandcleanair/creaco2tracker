@@ -291,10 +291,10 @@ test_that(
     expect_equal(year_plan$target_end_month, as.Date(sprintf("%d-12-01", 2020:2024)))
     expect_equal(
       vapply(year_plan$vintage_months, length, FUN.VALUE = integer(1)),
-      rep(24L, 5)
+      rep(2L, 5)
     )
-    expect_equal(year_plan$vintage_months[[1]][[1]], as.Date("2020-01-01"))
-    expect_equal(year_plan$vintage_months[[1]][[24]], as.Date("2021-12-01"))
+    expect_equal(year_plan$vintage_months[[1]], as.Date(c("2020-09-01", "2021-01-01")))
+    expect_equal(year_plan$following_year_vintage_months[[1]], as.Date("2021-01-01"))
   }
 )
 
@@ -306,10 +306,22 @@ test_that(
       ".get_co2_revision_analysis_year_plan",
       "creaco2tracker"
     )()
-    run_plan <- getFromNamespace(
+    make_run_plan <- getFromNamespace(
       ".get_co2_revision_analysis_run_plan",
       "creaco2tracker"
-    )(year_plan)
+    )
+    run_plan <- make_run_plan(year_plan)
+
+    expect_equal(
+      run_plan$vintage_month,
+      sort(c(as.Date(sprintf("%d-09-01", 2020:2024)), as.Date(sprintf("%d-01-01", 2021:2026))))
+    )
+
+    full_year_plan <- getFromNamespace(
+      ".get_co2_revision_analysis_year_plan",
+      "creaco2tracker"
+    )(publication_only = FALSE)
+    run_plan <- make_run_plan(full_year_plan)
 
     expect_equal(run_plan$vintage_month[[1]], as.Date("2020-01-01"))
     expect_equal(run_plan$vintage_month[[nrow(run_plan)]], as.Date("2026-01-01"))
@@ -973,7 +985,7 @@ test_that(
 
 
 test_that(
-  "validate_get_co2_revision_analysis returns the new public result shape",
+  "validate_get_co2_revision_analysis scores January and September against the later reference",
   {
     output_folder <- tempfile("revision-analysis-workflow-")
     dir.create(output_folder, recursive = TRUE)
@@ -1007,22 +1019,14 @@ test_that(
             value = seq_along(month_seq) * 5
           ),
           tibble(
-            iso2 = "EU",
+            iso2 = rep(c("DE", "EU"), each = length(month_seq)),
             fuel = FUEL_TOTAL,
             sector = SECTOR_ALL,
             estimate = "central",
             unit = "t",
-            date = month_seq,
-            value = seq_along(month_seq) * 15
+            date = rep(month_seq, times = 2),
+            value = rep(seq_along(month_seq) * 15, times = 2)
           )
-        )
-      },
-      plot_get_co2_revision_analysis_validation = function(...) {
-        list(
-          vintage_revision_comparison = tibble(example = 1),
-          debug_revision_summary = tibble(example = 2),
-          revision_outliers = tibble(example = 3),
-          summary_plot_paths = c(example = "summary.png")
         )
       },
       .package = "creaco2tracker"
@@ -1030,7 +1034,8 @@ test_that(
 
     result <- validate_get_co2_revision_analysis(
       output_folder = output_folder,
-      validation_years = 2024
+      validation_years = 2024,
+      render_diagnostic_charts = FALSE
     )
     output_files <- list.files(output_folder, recursive = TRUE)
 
@@ -1058,6 +1063,24 @@ test_that(
     )
     expect_true(any(grepl("^run_cache/vintage_.*\\.parquet$", output_files)))
     expect_false(any(grepl("\\.rds$", output_files)))
+    expect_equal(
+      sort(result$vintage_run_info$date_to),
+      as.Date(c("2024-09-30", "2025-01-31", "2026-01-31"))
+    )
+
+    annual <- readr::read_csv(
+      file.path(output_folder, "tables", "following_year_absolute_revision_by_year.csv"),
+      show_col_types = FALSE
+    )
+    h1 <- readr::read_csv(
+      file.path(output_folder, "tables", "h1_absolute_revision_by_year.csv"),
+      show_col_types = FALSE
+    )
+    expect_equal(annual$vintage_month, as.Date("2025-01-01"))
+    expect_equal(annual$n_observations, 12)
+    expect_equal(h1$vintage_month, as.Date("2024-09-01"))
+    expect_equal(h1$n_observations, 6)
+    expect_equal(c(annual$reference_vintage, h1$reference_vintage), rep(as.Date("2026-01-01"), 2))
   }
 )
 

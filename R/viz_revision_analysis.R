@@ -5,7 +5,8 @@ plot_get_co2_revision_analysis_validation <- function(
   output_folder,
   analysis_plan,
   include_country_detail_charts = TRUE,
-  render_diagnostic_charts = TRUE
+  render_diagnostic_charts = TRUE,
+  publication_only = FALSE
 ) {
   tables_dir <- file.path(output_folder, "tables")
   summary_dir <- file.path(output_folder, "charts", "summary")
@@ -82,7 +83,8 @@ plot_get_co2_revision_analysis_validation <- function(
     following_year_revision_summary
   )
   h1_revision_summary <- .summarise_get_co2_revision_analysis_h1_revision(
-    comparison_internal
+    comparison_internal,
+    publication_only = publication_only
   )
   h1_revision_mean <- .summarise_get_co2_revision_analysis_h1_mean(
     h1_revision_summary
@@ -1008,7 +1010,8 @@ plot_get_co2_revision_analysis_validation <- function(
 
 
 .summarise_get_co2_revision_analysis_h1_revision <- function(
-  comparison_internal
+  comparison_internal,
+  publication_only = FALSE
 ) {
   reference_h1_totals <- comparison_internal %>%
     filter(
@@ -1028,7 +1031,7 @@ plot_get_co2_revision_analysis_validation <- function(
       .groups = "drop"
     )
 
-  comparison_internal %>%
+  h1_comparison <- comparison_internal %>%
     filter(
       aggregation_level == "total",
       !is.na(validation_year),
@@ -1036,7 +1039,13 @@ plot_get_co2_revision_analysis_validation <- function(
       lubridate::month(target_month) <= 6L,
       vintage_month >= as.Date(sprintf("%d-07-01", validation_year)),
       vintage_month <= as.Date(sprintf("%d-12-01", validation_year + 1L))
-    ) %>%
+    )
+  if (publication_only) {
+    h1_comparison <- h1_comparison %>%
+      filter(vintage_month == as.Date(sprintf("%d-09-01", validation_year)))
+  }
+
+  h1_comparison %>%
     mutate(
       h1_revision_month_offset = (lubridate::year(vintage_month) - validation_year) * 12L +
         lubridate::month(vintage_month) - 6L,

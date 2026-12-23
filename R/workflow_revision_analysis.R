@@ -31,7 +31,7 @@ REV_ANALYSIS_DATA_COLLECTION_RETRY_DELAY_SECONDS <- 300
 #' - Data availability regime: Source availability state used for a given vintage.
 #'
 #' @param output_folder Folder for CSV, parquet, and chart outputs. Defaults to a
-#'   diagnostics folder named for the validation-year range.
+#'   diagnostics folder named for the validation-year range and vintage schedule.
 #' @param validation_years Years to validate.
 #' @param include_country_detail_charts Whether to render the per-country and
 #'   per-component detail charts under `charts/details`. Skip this to make the
@@ -45,6 +45,9 @@ REV_ANALYSIS_DATA_COLLECTION_RETRY_DELAY_SECONDS <- 300
 #'   to the first validation year. Use one earlier year for year-on-year analysis.
 #' @param render_diagnostic_charts Whether to render the standard revision-analysis
 #'   charts. Tables and return values are still produced when false.
+#' @param publication_only Whether to evaluate only the September H1 vintage and
+#'   the following January annual vintage. Set to false to evaluate every month.
+#'   Both schedules use the same January reference two years after the target year.
 #'
 #' @return A list with vintage metadata, raw CO2 outputs, the canonical vintage
 #'   revision comparison table, debugging summaries, outlier rows, and summary
@@ -57,7 +60,8 @@ validate_get_co2_revision_analysis <- function(
   use_cache = REV_ANALYSIS_USE_CACHE,
   reuse_run_cache = REV_ANALYSIS_REUSE_RUN_CACHE,
   min_year = NULL,
-  render_diagnostic_charts = TRUE
+  render_diagnostic_charts = TRUE,
+  publication_only = TRUE
 ) {
   .with_revision_analysis_stacktrace(
     .validate_get_co2_revision_analysis_impl(
@@ -67,7 +71,8 @@ validate_get_co2_revision_analysis <- function(
       use_cache = use_cache,
       reuse_run_cache = reuse_run_cache,
       min_year = min_year,
-      render_diagnostic_charts = render_diagnostic_charts
+      render_diagnostic_charts = render_diagnostic_charts,
+      publication_only = publication_only
     ),
     entrypoint = "validate_get_co2_revision_analysis"
   )
@@ -81,10 +86,16 @@ validate_get_co2_revision_analysis <- function(
   use_cache = REV_ANALYSIS_USE_CACHE,
   reuse_run_cache = REV_ANALYSIS_REUSE_RUN_CACHE,
   min_year = NULL,
-  render_diagnostic_charts = TRUE
+  render_diagnostic_charts = TRUE,
+  publication_only = TRUE
 ) {
+  if (!is.logical(publication_only) || length(publication_only) != 1L ||
+      is.na(publication_only)) {
+    stop("publication_only must be TRUE or FALSE.", call. = FALSE)
+  }
   analysis_plan <- .get_co2_revision_analysis_year_plan(
-    validation_years = validation_years
+    validation_years = validation_years,
+    publication_only = publication_only
   )
   run_plan <- .get_co2_revision_analysis_run_plan(analysis_plan)
   first_validation_year <- min(analysis_plan$validation_year)
@@ -104,9 +115,10 @@ validate_get_co2_revision_analysis <- function(
     } else {
       paste0(min(analysis_plan$validation_year), "_", max(analysis_plan$validation_year))
     }
+    schedule_suffix <- if (publication_only) "_publication" else ""
     output_folder <- file.path(
       "diagnostics",
-      paste0("get_co2_revision_analysis_", year_label)
+      paste0("get_co2_revision_analysis_", year_label, schedule_suffix)
     )
   }
 
@@ -188,7 +200,8 @@ validate_get_co2_revision_analysis <- function(
     output_folder = output_folder,
     analysis_plan = analysis_plan,
     include_country_detail_charts = include_country_detail_charts,
-    render_diagnostic_charts = render_diagnostic_charts
+    render_diagnostic_charts = render_diagnostic_charts,
+    publication_only = publication_only
   )
 
   list(
@@ -558,7 +571,8 @@ validate_get_co2_revision_analysis <- function(
 
 
 .get_co2_revision_analysis_year_plan <- function(
-  validation_years = REV_ANALYSIS_VALIDATION_YEARS
+  validation_years = REV_ANALYSIS_VALIDATION_YEARS,
+  publication_only = TRUE
 ) {
   validation_years <- as.integer(validation_years)
   if (length(validation_years) == 0 || any(is.na(validation_years))) {
@@ -569,12 +583,20 @@ validate_get_co2_revision_analysis <- function(
   bind_rows(lapply(seq_along(validation_years), function(i) {
     validation_year <- validation_years[[i]]
     target_months <- .get_co2_revision_analysis_comparison_target_months(validation_year)
-    vintage_months <- .get_co2_revision_analysis_vintage_months(validation_year)
     following_year_vintage_months <- seq.Date(
       from = as.Date(sprintf("%d-01-01", validation_year + 1L)),
       to = as.Date(sprintf("%d-12-01", validation_year + 1L)),
       by = "month"
     )
+    if (publication_only) {
+      following_year_vintage_months <- following_year_vintage_months[1]
+      vintage_months <- c(
+        as.Date(sprintf("%d-09-01", validation_year)),
+        following_year_vintage_months
+      )
+    } else {
+      vintage_months <- .get_co2_revision_analysis_vintage_months(validation_year)
+    }
     reference_vintage_month <- .get_co2_revision_analysis_reference_vintage_month(
       validation_year
     )

@@ -12,6 +12,11 @@ It measures historical revision behaviour, not every source of uncertainty: the 
 reconstructed from source-availability rules rather than a complete archive of every value
 published at the time.
 
+To reproduce the monthly schedule described here, call
+`validate_get_co2_revision_analysis(publication_only = FALSE)`. The workflow's
+default schedule evaluates the September H1 and following January annual
+publication vintages with the same reference.
+
 ## Scope and definitions
 
 The geographical scope is the EU27 aggregate used by the CREA EU CO₂ Tracker. The
