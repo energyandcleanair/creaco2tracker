@@ -151,6 +151,27 @@ class PublishComparisonTests(unittest.TestCase):
         ], fail=True)
         self.assertEqual(len(calls), 2)
 
+    def test_custom_marker_does_not_edit_comparison_comments(self):
+        calls = []
+
+        def gh(*args, **kwargs):
+            calls.append(args)
+            if args[:2] == ("api", "--paginate"):
+                return json.dumps([[self.comment(1, publisher.MARKER)]])
+            if args[:2] == ("pr", "comment"):
+                body = Path(args[args.index("--body-file") + 1]).read_text()
+                self.assertIn(publisher.NOWCAST_ACCURACY_MARKER, body)
+                self.assertNotIn("--edit-last", args)
+                return "ok"
+            return ""
+
+        with patch.object(publisher, "gh", side_effect=gh):
+            publisher.publish(
+                "owner/repo", 27, self.summary, "reporter",
+                marker=publisher.NOWCAST_ACCURACY_MARKER,
+            )
+        self.assertNotIn("--edit-last", calls[1])
+
 
 if __name__ == "__main__":
     unittest.main()

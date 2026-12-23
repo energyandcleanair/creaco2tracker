@@ -8,6 +8,7 @@ Latest methodology document is available [here](https://energyandcleanair.org/pr
 For more details about the documentation for surpporting code:
 - [Revision analysis](./doc/revision-analysis.md)
 - [External comparison](./doc/external.md)
+- [Nowcast accuracy verification](./doc/forecast-verification.md)
 
 ## Recommended Development Setup
 

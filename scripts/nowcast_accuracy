@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+"""Collect and score nowcast accuracy against a fully informed reference."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Sequence
+
+
+CACHE_ROOT = Path(".nowcast-accuracy")
+SUPPORT_DIR = Path("scripts/nowcast_accuracy_lib")
+LOG_PREFIX = "nowcast-accuracy"
+WORKTREE_ALIASES = {"worktree", "working-tree", "."}
+
+
+class NowcastAccuracyError(RuntimeError):
+    """Expected command-line failure."""
+
+
+@dataclass(frozen=True)
+class Runner:
+    name: str
+
+    @classmethod
+    def from_request(cls, requested_runner: str, repo_root: Path) -> "Runner":
+        if requested_runner not in {"auto", "rscript", "rr"}:
+            die("--runner must be one of: auto, rscript, rr")
+        if requested_runner != "auto":
+            return cls(requested_runner)
+        if is_devcontainer_environment(repo_root):
+            return cls("rscript")
+        return cls("rr")
+
+    def require(self, repo_root: Path) -> None:
+        if self.name == "rscript":
+            if shutil.which("Rscript") is None:
+                die("Rscript is required for --runner rscript")
+        elif self.name == "rr":
+            if not os.access(repo_root / "rr", os.X_OK):
+                die("missing executable rr script at repo root")
+        else:
+            die(f"unsupported resolved runner: {self.name}")
+
+    def run(self, repo_root: Path, work_dir: Path, args: Sequence[str]) -> bool:
+        if self.name == "rscript":
+            return run_status(["Rscript", *args], cwd=work_dir) == 0
+        env = os.environ.copy()
+        env["RR_WORK_DIR"] = str(work_dir)
+        return run_status(["./rr", "run", *args], cwd=repo_root, env=env) == 0
+
+
+def log(message: str) -> None:
+    print(f"[{LOG_PREFIX}] {message}", flush=True)
+
+
+def die(message: str) -> None:
+    raise NowcastAccuracyError(message)
+
+
+def run_status(
+    args: Sequence[str | os.PathLike[str]],
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> int:
+    return subprocess.run([str(arg) for arg in args], cwd=cwd, env=env, check=False).returncode
+
+
+def cmd_text(args: Sequence[str | os.PathLike[str]], cwd: Path | None = None) -> str:
+    result = subprocess.run(
+        [str(arg) for arg in args],
+        cwd=cwd,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.strip() or result.stdout.strip()
+        die(f"command failed ({shlex.join(str(arg) for arg in args)}): {detail}")
+    return result.stdout
+
+
+def repo_root() -> Path:
+    return Path(cmd_text(["git", "rev-parse", "--show-toplevel"]).strip()).resolve()
+
+
+def resolve_commit(ref: str, root: Path) -> str:
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"],
+        cwd=root,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    if result.returncode != 0:
+        die(f"could not resolve ref as a commit: {ref}")
+    return result.stdout.strip()
+
+
+def short_commit(sha: str, root: Path) -> str:
+    return cmd_text(["git", "rev-parse", "--short=12", sha], cwd=root).strip()
+
+
+def validate_date(value: str) -> str:
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        die(f"date must use YYYY-MM-DD, got: {value}")
+    try:
+        parsed = dt.date.fromisoformat(value)
+    except ValueError as exc:
+        raise NowcastAccuracyError(f"date is not valid: {value}") from exc
+    if parsed.isoformat() != value:
+        die(f"date is not valid: {value}")
+    return value
+
+
+def utc_yesterday() -> str:
+    return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)).date().isoformat()
+
+
+def is_devcontainer_environment(root: Path) -> bool:
+    if os.environ.get("REMOTE_CONTAINERS") == "true":
+        return True
+    if os.environ.get("CODESPACES") or os.environ.get("DEVCONTAINER"):
+        return True
+    if (root / ".devcontainer").is_dir() and str(root).startswith("/workspaces/"):
+        return os.environ.get("R_LIBS_USER") == str(root / ".r-lib")
+    return False
+
+
+def chmod_public_dir(path: Path) -> None:
+    try:
+        path.chmod(path.stat().st_mode | stat.S_IRWXU | stat.S_IRWXG | stat.S_IRWXO)
+    except FileNotFoundError:
+        return
+
+
+def prepare_shared_cache(source_dir: Path, shared_cache_dir: Path) -> None:
+    cache_dir = source_dir / "cache"
+    shared_cache_dir.mkdir(parents=True, exist_ok=True)
+    if cache_dir.is_symlink() or cache_dir.is_file():
+        cache_dir.unlink()
+    elif cache_dir.is_dir():
+        shutil.rmtree(cache_dir)
+    cache_dir.symlink_to(os.path.relpath(shared_cache_dir, source_dir), target_is_directory=True)
+    chmod_public_dir(shared_cache_dir)
+    log(f"Shared source cache dir: {shared_cache_dir}")
+
+
+def copy_repo_renviron(root: Path, source_dir: Path) -> None:
+    renviron = root / ".Renviron"
+    if renviron.is_file():
+        shutil.copy2(renviron, source_dir / ".Renviron")
+
+
+def remove_temp_git_worktree(root: Path, source_dir: Path) -> None:
+    if not source_dir.exists():
+        return
+    status = run_status(["git", "worktree", "remove", "--force", str(source_dir)], cwd=root)
+    if status != 0:
+        shutil.rmtree(source_dir, ignore_errors=True)
+    run_status(["git", "worktree", "prune"], cwd=root)
+
+
+def write_complete(path: Path) -> None:
+    (path / "complete.ok").write_text(
+        f"completed_at_utc={dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}\n",
+        encoding="utf-8",
+    )
+
+
+def artifact_allows_reuse(path: Path) -> bool:
+    return path.is_dir() and (path / "complete.ok").is_file()
+
+
+def emit_path(path: Path, emit_file: str | None) -> None:
+    if emit_file:
+        Path(emit_file).write_text(str(path.resolve()) + "\n", encoding="utf-8")
+
+
+def default_runner_env() -> str:
+    return os.environ.get("COMPARE_RUNNER") or os.environ.get("COMPARE_GET_CO2_RUNNER") or "auto"
+
+
+def add_runner_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--runner",
+        choices=("auto", "rscript", "rr"),
+        default=default_runner_env(),
+        help="R execution mode. Defaults to auto.",
+    )
+
+
+def hash_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def vintage_cache_key(version: str, sha: str, vintage: str, reference_id: str, script_hash: str) -> str:
+    payload = "|".join([version, sha, vintage, reference_id, script_hash])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def materialize_commit(root: Path, sha: str, dest: Path) -> None:
+    dest.mkdir(parents=True, exist_ok=True)
+    process = subprocess.Popen(
+        ["git", "archive", "--format=tar", sha],
+        cwd=root,
+        stdout=subprocess.PIPE,
+    )
+    assert process.stdout is not None
+    try:
+        with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
+            archive.extractall(dest)
+    finally:
+        process.stdout.close()
+    if process.wait() != 0:
+        die(f"failed to archive {sha} into {dest}")
+
+
+def rel_to(path: Path, work_dir: Path) -> str:
+    return os.path.relpath(path.resolve(), work_dir.resolve())
+
+
+def run_r(
+    runner: Runner,
+    root: Path,
+    work_dir: Path,
+    script: Path,
+    args: Sequence[str],
+) -> None:
+    rel_script = rel_to(script, work_dir)
+    ok = runner.run(root, work_dir, [rel_script, *args])
+    if not ok:
+        die(f"failed to run {script.name}")
+
+
+def cmd_fetch(args: argparse.Namespace) -> int:
+    root = repo_root()
+    runner = Runner.from_request(args.runner, root)
+    runner.require(root)
+    date_to = validate_date(args.date_to or utc_yesterday())
+    cache_dir = (root / "cache").resolve()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    script = root / SUPPORT_DIR / "collect_sources.R"
+    log(f"Fetching source data once for date_to={date_to}")
+    env_work = root
+    run_r(runner, root, env_work, script, ["--date-to", date_to])
+    emit_path(cache_dir, args.emit_cache_dir)
+    log(f"Source cache ready: {cache_dir}")
+    return 0
+
+
+def cmd_collect_reference(args: argparse.Namespace) -> int:
+    root = repo_root()
+    runner = Runner.from_request(args.runner, root)
+    runner.require(root)
+    date_to = validate_date(args.date_to or utc_yesterday())
+    sha = resolve_commit(args.ref or "HEAD", root)
+    out = Path(args.output_dir or CACHE_ROOT / "reference" / date_to)
+    if artifact_allows_reuse(out) and not args.force:
+        log(f"Reusing fully informed reference: {out}")
+        emit_path(out, args.emit_run_dir)
+        return 0
+    out.mkdir(parents=True, exist_ok=True)
+    prepare_shared_cache(root, root / "cache")
+    script = root / SUPPORT_DIR / "collect_reference.R"
+    run_r(
+        runner,
+        root,
+        root,
+        script,
+        ["--output-dir", rel_to(out, root), "--date-to", date_to, "--sha", sha],
+    )
+    write_complete(out)
+    emit_path(out, args.emit_run_dir)
+    return 0
+
+
+def cmd_select(args: argparse.Namespace) -> int:
+    root = repo_root()
+    runner = Runner.from_request(args.runner, root)
+    runner.require(root)
+    output = Path(args.output or CACHE_ROOT / "selected" / "vintages.json")
+    script = root / SUPPORT_DIR / "select_vintages.R"
+    extra = ["true" if args.include_locked else "false"]
+    run_r(
+        runner,
+        root,
+        root,
+        script,
+        [
+            "--reference-dir",
+            rel_to(Path(args.reference_dir), root),
+            "--output",
+            rel_to(output, root),
+            "--include-locked",
+            extra[0],
+        ],
+    )
+    emit_path(output, args.emit_run_dir)
+    return 0
+
+
+def cmd_collect_vintage(args: argparse.Namespace) -> int:
+    root = repo_root()
+    runner = Runner.from_request(args.runner, root)
+    runner.require(root)
+    vintage = validate_date(args.vintage_date)
+    version = args.version
+    ref = args.ref or ("origin/master" if version == "master" else "HEAD")
+    sha = resolve_commit(ref, root)
+    reference_id = args.reference_identity or "none"
+    script = root / SUPPORT_DIR / "collect_vintage.R"
+    script_hash = hash_file(script)
+    key = vintage_cache_key(version, sha, vintage, reference_id, script_hash)
+    out = Path(args.output_dir or CACHE_ROOT / "vintages" / version / f"{vintage}-{key}")
+    if artifact_allows_reuse(out) and not args.force:
+        log(f"Reusing {version} vintage {vintage}: {out}")
+        emit_path(out, args.emit_run_dir)
+        return 0
+
+    tmp = out.with_name(f"{out.name}.tmp.{os.getpid()}")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    work = tmp / "source"
+    materialize_commit(root, sha, work)
+    copy_repo_renviron(root, work)
+    prepare_shared_cache(work, root / "cache")
+    shutil.copy2(script, tmp / "collect_vintage.R")
+    run_r(
+        runner,
+        root,
+        work,
+        tmp / "collect_vintage.R",
+        [
+            "--output-dir",
+            rel_to(tmp / "output", work),
+            "--vintage-date",
+            vintage,
+            "--version",
+            version,
+            "--sha",
+            sha,
+        ],
+    )
+    result = tmp / "output"
+    if out.exists():
+        shutil.rmtree(out)
+    result.rename(out)
+    shutil.rmtree(tmp, ignore_errors=True)
+    write_complete(out)
+    emit_path(out, args.emit_run_dir)
+    log(f"Collected {version} vintage {vintage}: {out}")
+    return 0
+
+
+def cmd_score(args: argparse.Namespace) -> int:
+    root = repo_root()
+    runner = Runner.from_request(args.runner, root)
+    runner.require(root)
+    out = Path(args.output_dir or CACHE_ROOT / "report")
+    out.mkdir(parents=True, exist_ok=True)
+    script = root / SUPPORT_DIR / "score_nowcast_accuracy.R"
+    cmd_args = [
+        "--output-dir",
+        rel_to(out, root),
+        "--reference-dir",
+        rel_to(Path(args.reference_dir), root),
+        "--vintages-root",
+        rel_to(Path(args.vintages_root), root),
+    ]
+    if args.external_dir:
+        cmd_args.extend(["--external-dir", rel_to(Path(args.external_dir), root)])
+    run_r(runner, root, root, script, cmd_args)
+    summary = out / "summary.md"
+    if not summary.is_file():
+        die(f"Nowcast accuracy summary is missing: {summary}")
+    emit_path(out, args.emit_run_dir)
+    return 0
+
+
+def parse_args(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    fetch = sub.add_parser("fetch", help="Fetch source data once into the shared cache.")
+    fetch.add_argument("--date-to", dest="date_to")
+    fetch.add_argument("--emit-cache-dir", dest="emit_cache_dir")
+    add_runner_arg(fetch)
+    fetch.set_defaults(func=cmd_fetch)
+
+    reference = sub.add_parser(
+        "collect-reference",
+        help="Build the fully informed tracker reference from latest final data.",
+    )
+    reference.add_argument("--ref", help="Commit used to build the reference. Defaults to HEAD.")
+    reference.add_argument("--date-to", dest="date_to")
+    reference.add_argument("--output-dir", dest="output_dir")
+    reference.add_argument("--emit-run-dir", dest="emit_run_dir")
+    reference.add_argument("--force", action="store_true")
+    add_runner_arg(reference)
+    reference.set_defaults(func=cmd_collect_reference)
+
+    select = sub.add_parser("select", help="Select CI or locked vintages from the reference.")
+    select.add_argument("--reference-dir", required=True)
+    select.add_argument("--output")
+    select.add_argument("--include-locked", action="store_true")
+    select.add_argument("--emit-run-dir", dest="emit_run_dir")
+    add_runner_arg(select)
+    select.set_defaults(func=cmd_select)
+
+    vintage = sub.add_parser("collect-vintage", help="Replay one historical vintage.")
+    vintage.add_argument("--version", required=True, choices=("master", "pr"))
+    vintage.add_argument("--vintage-date", required=True, dest="vintage_date")
+    vintage.add_argument("--ref")
+    vintage.add_argument("--reference-identity", dest="reference_identity")
+    vintage.add_argument("--output-dir", dest="output_dir")
+    vintage.add_argument("--emit-run-dir", dest="emit_run_dir")
+    vintage.add_argument("--force", action="store_true")
+    add_runner_arg(vintage)
+    vintage.set_defaults(func=cmd_collect_vintage)
+
+    score = sub.add_parser("score", help="Score collected vintages and write the report.")
+    score.add_argument("--reference-dir", required=True)
+    score.add_argument("--vintages-root", required=True)
+    score.add_argument("--external-dir")
+    score.add_argument("--output-dir", dest="output_dir")
+    score.add_argument("--emit-run-dir", dest="emit_run_dir")
+    add_runner_arg(score)
+    score.set_defaults(func=cmd_score)
+
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except NowcastAccuracyError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
