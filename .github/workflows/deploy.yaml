@@ -118,7 +118,7 @@ jobs:
             -e GITHUB_PAT \
             -e RUN_CLIENT_INTEGRATION_TESTS \
             "$TEST_TAG" \
-            "devtools::test(reporter = 'summary')"
+            "devtools::test(reporter = 'summary', stop_on_failure = TRUE)"
 
   push-sha:
     name: push sha image

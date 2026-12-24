@@ -7,6 +7,11 @@ client_integration_enabled <- function() {
   mustWork = FALSE
 )
 
+# Relative tolerance (as in `all.equal()`) for sources that revise history (EMBER, AGSI).
+# It also applies to Date columns, so check dates exactly. Large restatements exceed it:
+# check the source mapping before refreshing fixtures.
+REVISABLE_SOURCE_TOLERANCE <- 0.005
+
 skip_if_client_integration_disabled <- function() {
   skip_if_not(
     client_integration_enabled(),

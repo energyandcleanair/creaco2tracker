@@ -78,7 +78,7 @@ test_that("EMBER generation client matches known German monthly results", {
     arrange(.data$source) %>%
     as.data.frame()
 
-  expect_equal(actual, expected, tolerance = 1e-6)
+  expect_equal(actual, expected, tolerance = REVISABLE_SOURCE_TOLERANCE)
 })
 
 test_that("EMBER installed-capacity client matches known German monthly results", {
@@ -106,7 +106,7 @@ test_that("EMBER installed-capacity client matches known German monthly results"
     arrange(.data$source) %>%
     as.data.frame()
 
-  expect_equal(actual, expected, tolerance = 1e-6)
+  expect_equal(actual, expected, tolerance = REVISABLE_SOURCE_TOLERANCE)
 })
 
 test_that("AGSI storage-change client matches known German daily results", {
@@ -132,5 +132,6 @@ test_that("AGSI storage-change client matches known German daily results", {
     arrange(.data$date) %>%
     as.data.frame()
 
-  expect_equal(actual, expected, tolerance = 1e-6)
+  expect_equal(actual$date, expected$date)
+  expect_equal(actual, expected, tolerance = REVISABLE_SOURCE_TOLERANCE)
 })
