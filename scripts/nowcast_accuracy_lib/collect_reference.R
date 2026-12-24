@@ -61,7 +61,9 @@ run_collect <- function(opts) {
   devtools::load_all(".", quiet = TRUE)
   logger::log_threshold(logger::INFO)
 
-  artifacts_dir <- file.path(output_dir, "artifacts")
+  artifacts_dir <- tempfile("nowcast-reference-artifacts-")
+  dir.create(artifacts_dir, recursive = TRUE)
+  on.exit(unlink(artifacts_dir, recursive = TRUE), add = TRUE)
   published <- get_co2(
     downscale_daily = FALSE,
     diagnostics_folder = NULL,

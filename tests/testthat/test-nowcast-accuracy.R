@@ -66,6 +66,38 @@ test_that("CI vintage selection is deterministic and stratified by quarter", {
 })
 
 
+test_that("artifact lookup uses the stage parquet, not attribute snapshots", {
+  root <- withr::local_tempdir()
+  prefix <- unname(ns("PIPELINE_ARTIFACT_STAGES")[["get_co2_from_eurostat_cons"]])
+  writeLines("attribute", file.path(root, paste0(prefix, "_coal_separate_projection.parquet")))
+  writeLines("stage", file.path(root, paste0(prefix, ".parquet")))
+  writeLines("prov", file.path(root, paste0(prefix, "_provenance.parquet")))
+  path <- ns(".nowcast_accuracy_find_artifact")(root, "get_co2_from_eurostat_cons")
+  expect_equal(basename(path), paste0(prefix, ".parquet"))
+})
+
+
+test_that("layer collection uses published final output, not tail-adjustment snapshots", {
+  root <- withr::local_tempdir()
+  unprojected_prefix <- unname(ns("PIPELINE_ARTIFACT_STAGES")[["get_co2_from_eurostat_cons"]])
+  final_prefix <- unname(ns("PIPELINE_ARTIFACT_STAGES")[["final"]])
+  unprojected <- fixture_monthly("2023-03-01", iso2 = "DE", fuel = "coal", sector = "electricity")
+  separate <- fixture_monthly("1990-01-01", iso2 = "AT", fuel = "coal", sector = "electricity")
+  published <- fixture_monthly("2023-03-01", iso2 = "DE", fuel = "coal", sector = "electricity",
+                               value = 2.0e6)
+  tail_adj <- fixture_monthly("2009-09-01", iso2 = "EU", fuel = "oil", sector = "all")
+  arrow::write_parquet(unprojected, file.path(root, paste0(unprojected_prefix, ".parquet")))
+  arrow::write_parquet(separate, file.path(root, paste0(unprojected_prefix, "_coal_separate_projection.parquet")))
+  arrow::write_parquet(tail_adj, file.path(root, paste0(final_prefix, "_eu_tail_adjustments.parquet")))
+  layers <- ns(".nowcast_accuracy_collect_layers_from_artifacts")(root, published)
+  expect_equal(unique(layers$unprojected$iso2), "DE")
+  expect_equal(unique(layers$final$iso2), "DE")
+  known <- ns(".nowcast_accuracy_identify_final_months")(layers$unprojected, layers$final)
+  expect_equal(nrow(known), 1)
+  expect_equal(known$iso2, "DE")
+})
+
+
 test_that("monthly CO2 normalisation is idempotent for value_mt tables", {
   raw <- fixture_monthly("2023-03-01", value = 2e6)
   once <- ns(".nowcast_accuracy_normalise_monthly_co2")(raw, "final")

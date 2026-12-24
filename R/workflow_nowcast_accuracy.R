@@ -85,16 +85,11 @@ build_nowcast_accuracy_report <- function(
   if (is.null(prefix) || !dir.exists(artifacts_dir)) {
     return(NA_character_)
   }
-  matches <- list.files(
-    artifacts_dir,
-    pattern = paste0("^", prefix, ".*\\.parquet$"),
-    full.names = TRUE
-  )
-  matches <- matches[!grepl("_provenance\\.parquet$", matches)]
-  if (length(matches) == 0) {
-    return(NA_character_)
+  exact <- file.path(artifacts_dir, paste0(prefix, ".parquet"))
+  if (file.exists(exact)) {
+    return(exact)
   }
-  matches[[1]]
+  NA_character_
 }
 
 
@@ -102,11 +97,11 @@ build_nowcast_accuracy_report <- function(
   catalog <- nowcast_accuracy_layer_catalog()
   layers <- lapply(seq_len(nrow(catalog)), function(i) {
     row <- catalog[i, ]
-    path <- .nowcast_accuracy_find_artifact(artifacts_dir, row$artifact_stage)
-    table <- if (is.na(path)) {
-      if (isTRUE(row$is_published_final)) published else NULL
+    table <- if (isTRUE(row$is_published_final)) {
+      published
     } else {
-      .nowcast_accuracy_read_layer_table(path)
+      path <- .nowcast_accuracy_find_artifact(artifacts_dir, row$artifact_stage)
+      if (is.na(path)) NULL else .nowcast_accuracy_read_layer_table(path)
     }
     if (is.null(table)) {
       return(NULL)

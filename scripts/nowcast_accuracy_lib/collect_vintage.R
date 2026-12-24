@@ -55,24 +55,6 @@ require_option <- function(opts, name) {
   value
 }
 
-find_artifact <- function(artifacts_dir, stage) {
-  if (!exists("PIPELINE_ARTIFACT_STAGES", inherits = TRUE)) {
-    return(NA_character_)
-  }
-  stages <- get("PIPELINE_ARTIFACT_STAGES", inherits = TRUE)
-  prefix <- unname(stages[[stage]])
-  if (is.null(prefix) || !dir.exists(artifacts_dir)) {
-    return(NA_character_)
-  }
-  matches <- list.files(
-    artifacts_dir,
-    pattern = paste0("^", prefix, ".*\\.parquet$"),
-    full.names = TRUE
-  )
-  matches <- matches[!grepl("_provenance\\.parquet$", matches)]
-  if (length(matches) == 0) NA_character_ else matches[[1]]
-}
-
 write_layer <- function(table, path) {
   if (is.null(table) || nrow(table) == 0) {
     return(invisible(NULL))
@@ -98,7 +80,9 @@ run_collect <- function(opts) {
   devtools::load_all(".", quiet = TRUE)
   logger::log_threshold(logger::INFO)
 
-  artifacts_dir <- file.path(output_dir, "artifacts")
+  artifacts_dir <- tempfile("nowcast-vintage-artifacts-")
+  dir.create(artifacts_dir, recursive = TRUE)
+  on.exit(unlink(artifacts_dir, recursive = TRUE), add = TRUE)
   masking <- data_masking_as_of(
     vintage_date,
     lags = default_source_lags(),
@@ -129,7 +113,7 @@ run_collect <- function(opts) {
     if (isTRUE(row$is_published_final)) {
       next
     }
-    path <- find_artifact(artifacts_dir, row$artifact_stage)
+    path <- .nowcast_accuracy_find_artifact(artifacts_dir, row$artifact_stage)
     table <- if (is.na(path)) {
       NULL
     } else {
