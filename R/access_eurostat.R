@@ -180,8 +180,17 @@ collect_oil <- function(use_cache = FALSE, data_masking = NULL) {
     fill_gid_obs_with_gid_cal(cons_monthly_filled)
   })
 
+  monthly <- cons_monthly_filled %>% add_iso2() %>% filter(!is.na(iso2))
+  oil_keys <- c("time", "siec", "unit", "nrg_bal")
+  # Match the original balance so a GID_CAL substitution cannot count as GID_OBS.
+  attr(monthly, "eu_reported_balances") <- cons_monthly_raw %>%
+    filter(geo == "EU27_2020", unit == EUROSTAT_UNIT_THOUSAND_TONNES,
+      nrg_bal %in% c("GID_OBS", "INTAVI_E", NRG_BAL_TI_EHG_MAP), is.finite(values)) %>%
+    semi_join(filter(monthly, iso2 == "EU"), by = c(oil_keys, "values")) %>%
+    distinct(across(all_of(oil_keys)))
+
   list(
-    monthly = cons_monthly_filled %>% add_iso2() %>% filter(!is.na(iso2)),
+    monthly = monthly,
     yearly = cons_yearly %>% add_iso2() %>% filter(!is.na(iso2))
   )
 }
@@ -283,6 +292,11 @@ collect_gas <- function(use_cache = FALSE, data_masking = NULL) {
       data_masking = data_masking
     )
 
+  eu_reported_balances <- cons_monthly_raw %>%
+    filter(geo == "EU27_2020", unit == EUROSTAT_UNIT_TJ_GCV, siec == SIEC_NATURAL_GAS,
+      nrg_bal %in% c(NRG_BAL_IC_OBS, NRG_BAL_TI_EHG_MAP), is.finite(values)) %>%
+    distinct(time, siec, unit, nrg_bal)
+
   # Add Final consumption - non energy use to gas monthly data
   cons_monthly_raw <- add_gas_non_energy(
     cons_monthly_raw = cons_monthly_raw,
@@ -292,8 +306,10 @@ collect_gas <- function(use_cache = FALSE, data_masking = NULL) {
   # Add missing 2019 elec data for gas
   cons_monthly_raw <- fill_ng_elec_eu27(cons_monthly_raw = cons_monthly_raw)
 
+  monthly <- cons_monthly_raw %>% add_iso2() %>% filter(!is.na(iso2))
+  attr(monthly, "eu_reported_balances") <- eu_reported_balances
   list(
-    monthly = cons_monthly_raw %>% add_iso2() %>% filter(!is.na(iso2)),
+    monthly = monthly,
     yearly = cons_yearly_raw %>% add_iso2() %>% filter(!is.na(iso2))
   )
 }

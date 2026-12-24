@@ -2,6 +2,7 @@ library(testthat)
 
 test_that("collect_oil applies source masking at fetch stage", {
   monthly_stub <- tibble::tibble(
+    geo = "DE",
     siec = c(SIEC_OIL_PRODUCTS, SIEC_OIL_PRODUCTS),
     nrg_bal = c("GID_OBS", "GID_OBS"),
     time = as.Date(c("2024-01-01", "2024-02-01")),
