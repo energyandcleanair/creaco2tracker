@@ -11,6 +11,11 @@ LAYER_CATALOG <- tibble::tibble(
     "project_until_now",
     "final"
   ),
+  artifact_prefix = c(
+    "50_990_emissions_unprojected",
+    "60_990_emissions_projected",
+    "99_000_co2"
+  ),
   is_published_final = c(FALSE, FALSE, TRUE)
 )
 
@@ -53,6 +58,52 @@ require_option <- function(opts, name) {
     stop_usage("missing required option --", gsub("_", "-", name))
   }
   value
+}
+
+# Keep layer extraction in this script so master vintages do not need PR-only
+# package helpers after load_all() of that commit.
+find_stage_parquet <- function(artifacts_dir, prefix) {
+  exact <- file.path(artifacts_dir, paste0(prefix, ".parquet"))
+  if (file.exists(exact)) exact else NA_character_
+}
+
+normalise_monthly <- function(data, layer_id = NA_character_) {
+  keys <- c("iso2", "date", "fuel", "sector")
+  has_value <- "value" %in% names(data)
+  has_value_mt <- "value_mt" %in% names(data)
+  if (length(setdiff(keys, names(data))) > 0 || (!has_value && !has_value_mt)) {
+    return(NULL)
+  }
+  has_estimate <- "estimate" %in% names(data)
+  has_unit <- "unit" %in% names(data)
+  tonnes_per_mt <- 1e6
+  out <- data %>%
+    mutate(
+      date = lubridate::floor_date(as.Date(date), "month"),
+      iso2 = as.character(iso2),
+      fuel = as.character(fuel),
+      sector = as.character(sector),
+      estimate = if (has_estimate) as.character(estimate) else "central",
+      unit = if (has_unit) as.character(unit) else "t",
+      value_mt = if (has_value_mt) {
+        as.numeric(value_mt)
+      } else {
+        as.numeric(value) / tonnes_per_mt
+      }
+    )
+  if (has_estimate) {
+    out <- filter(out, estimate == "central")
+  }
+  out <- out %>%
+    group_by(iso2, date, fuel, sector) %>%
+    summarise(
+      value_mt = if (all(is.na(value_mt))) NA_real_ else sum(value_mt, na.rm = TRUE),
+      .groups = "drop"
+    )
+  if (!is.na(layer_id)) {
+    out$layer_id <- layer_id
+  }
+  out
 }
 
 write_layer <- function(table, path) {
@@ -105,7 +156,7 @@ run_collect <- function(opts) {
     " with matching data_masking_as_of() and date_to"
   )
   published <- do.call(get_co2, get_co2_args)
-  published_monthly <- .nowcast_accuracy_normalise_monthly_co2(published, layer_id = "final")
+  published_monthly <- normalise_monthly(published, layer_id = "final")
   write_layer(published_monthly, file.path(output_dir, "layer_final.parquet"))
 
   for (i in seq_len(nrow(LAYER_CATALOG))) {
@@ -113,14 +164,11 @@ run_collect <- function(opts) {
     if (isTRUE(row$is_published_final)) {
       next
     }
-    path <- .nowcast_accuracy_find_artifact(artifacts_dir, row$artifact_stage)
+    path <- find_stage_parquet(artifacts_dir, row$artifact_prefix)
     table <- if (is.na(path)) {
       NULL
     } else {
-      .nowcast_accuracy_normalise_monthly_co2(
-        arrow::read_parquet(path),
-        layer_id = row$layer_id
-      )
+      normalise_monthly(arrow::read_parquet(path), layer_id = row$layer_id)
     }
     if (!is.null(table)) {
       write_layer(table, file.path(output_dir, paste0("layer_", row$layer_id, ".parquet")))
@@ -141,6 +189,8 @@ run_collect <- function(opts) {
     auto_unbox = TRUE,
     pretty = TRUE
   )
+  output_paths <- list.files(output_dir, recursive = TRUE, include.dirs = TRUE, full.names = TRUE)
+  Sys.chmod(c(output_dir, output_paths), mode = "0777")
   message("[collect_vintage.R] Wrote ", output_dir)
 }
 

@@ -519,7 +519,8 @@ jobs:
           path: .nowcast-accuracy/reference
 
       - name: Download vintage artifacts
-        if: needs.collect-vintage.result == 'success'
+        if: always()
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           pattern: nowcast-vintage-*

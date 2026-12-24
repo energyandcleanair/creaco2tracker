@@ -156,6 +156,29 @@ def ensure_container_writable(*paths: Path) -> None:
         chmod_public_dir(path)
 
 
+def chmod_tree(path: Path) -> None:
+    if not path.exists():
+        return
+    chmod_public_dir(path)
+    for child in path.rglob("*"):
+        try:
+            child.chmod(child.stat().st_mode | stat.S_IRWXU | stat.S_IRWXG | stat.S_IRWXO)
+        except OSError:
+            continue
+
+
+def promote_dir(src: Path, dest: Path) -> None:
+    chmod_tree(src)
+    if dest.exists():
+        chmod_tree(dest)
+        shutil.rmtree(dest)
+    try:
+        src.rename(dest)
+    except OSError:
+        shutil.copytree(src, dest)
+        shutil.rmtree(src, ignore_errors=True)
+
+
 def prepare_shared_cache(source_dir: Path, shared_cache_dir: Path) -> None:
     cache_dir = source_dir / "cache"
     ensure_container_writable(shared_cache_dir, shared_cache_dir / "raw")
@@ -390,9 +413,9 @@ def cmd_collect_vintage(args: argparse.Namespace) -> int:
         ],
     )
     result = tmp / "output"
-    if out.exists():
-        shutil.rmtree(out)
-    result.rename(out)
+    if not result.is_dir():
+        die(f"vintage output is missing: {result}")
+    promote_dir(result, out)
     shutil.rmtree(tmp, ignore_errors=True)
     write_complete(out)
     emit_path(out, args.emit_run_dir)
