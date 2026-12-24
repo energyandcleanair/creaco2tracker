@@ -132,5 +132,6 @@ test_that("AGSI storage-change client matches known German daily results", {
     arrange(.data$date) %>%
     as.data.frame()
 
+  expect_equal(actual$date, expected$date)
   expect_equal(actual, expected, tolerance = REVISABLE_SOURCE_TOLERANCE)
 })
