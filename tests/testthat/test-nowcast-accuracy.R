@@ -280,9 +280,10 @@ test_that("summary generation writes headline answers and required artifacts", {
     )
   )
   for (period in c("ytd", "last_full_year", "last_full_h1")) {
-    extra <- scores
+    extra <- scores %>% filter(period_id == "recent_1")
     extra$period_id <- period
     extra$period_kind <- period
+    extra$absolute_error_mt <- extra$absolute_error_mt + 9
     scores <- bind_rows(scores, extra)
   }
 
@@ -302,6 +303,7 @@ test_that("summary generation writes headline answers and required artifacts", {
   expect_true(file.exists(result$summary_md))
   summary <- paste(readLines(result$summary_md), collapse = "\n")
   expect_match(summary, "Published final-layer EU median AE")
+  expect_match(summary, "recent month \\*\\*0.05 Mt\\*\\* \\(PR\\) vs \\*\\*0.20 Mt\\*\\*")
   expect_match(summary, "Did published final series get closer")
   expect_match(summary, "Coverage matched")
   expect_true(file.exists(file.path(output_dir, "series_scores.csv")))

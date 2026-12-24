@@ -197,12 +197,12 @@
 }
 
 
-.nowcast_accuracy_pick_eu <- function(compared, period_id, layer_id = "final") {
+.nowcast_accuracy_pick_eu <- function(compared, wanted_period_id, layer_id = "final") {
   compared %>%
     dplyr::filter(
       .data$layer_id == layer_id,
       .data$source_id == NOWCAST_ACCURACY_PRIMARY_SOURCE,
-      .data$period_id == period_id,
+      .data$period_id == wanted_period_id,
       .data$iso2 == "EU",
       .data$fuel == FUEL_TOTAL,
       .data$sector == SECTOR_ALL
