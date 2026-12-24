@@ -13,16 +13,11 @@ gas_data_access_get_entsog_flow <- function(
   verbose = FALSE,
   data_masking = NULL
 ) {
-  .crea_raw_get(
-    "https://api.russiafossiltracker.com/v0/entsogflow",
+  entsog.get_flows(
     date_from = paste0(min(years), "-01-01"),
     date_to = paste0(max(years), "-12-31"),
-    type = "consumption,distribution,storage,crossborder,production",
-    split_by = "year",
-    chunk_by = "week",
-    verbose = verbose,
     use_cache = use_cache,
-    stage = "entsog"
+    verbose = verbose
   ) %>%
     apply_source_data_mask(
       source_name = "entsog_flow_raw",
