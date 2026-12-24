@@ -181,15 +181,14 @@ nowcast_accuracy_holdout_rule <- function() {
 .nowcast_accuracy_identify_final_months <- function(reference_unprojected, reference_final) {
   unprojected <- .nowcast_accuracy_normalise_monthly_co2(reference_unprojected)
   published <- .nowcast_accuracy_normalise_monthly_co2(reference_final)
-  keys <- c("iso2", "date", "fuel", "sector")
+  # Eurostat unprojected rows have no derived `total` fuel. A country-month is
+  # final when any unprojected fuel exists; keep published totals on those months.
+  known_months <- unprojected %>%
+    dplyr::filter(is.finite(.data$value_mt)) %>%
+    dplyr::distinct(.data$iso2, .data$date)
 
   published %>%
-    dplyr::inner_join(
-      unprojected %>%
-        dplyr::filter(is.finite(.data$value_mt)) %>%
-        dplyr::select(dplyr::all_of(keys)),
-      by = keys
-    ) %>%
+    dplyr::inner_join(known_months, by = c("iso2", "date")) %>%
     dplyr::filter(is.finite(.data$value_mt)) %>%
     dplyr::mutate(is_final = TRUE)
 }

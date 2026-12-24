@@ -98,6 +98,24 @@ test_that("layer collection uses published final output, not tail-adjustment sna
 })
 
 
+test_that("final months keep published totals when Eurostat has no total fuel", {
+  unprojected <- bind_rows(
+    fixture_monthly("2023-03-01", iso2 = "EU", fuel = "coal", sector = "electricity"),
+    fixture_monthly("2023-03-01", iso2 = "EU", fuel = "gas", sector = "all")
+  )
+  published <- bind_rows(
+    unprojected,
+    fixture_monthly("2023-03-01", iso2 = "EU", fuel = "total", sector = "all", value = 3e6),
+    fixture_monthly("2023-04-01", iso2 = "EU", fuel = "total", sector = "all", value = 3e6)
+  )
+  known <- ns(".nowcast_accuracy_identify_final_months")(unprojected, published)
+  totals <- known %>% filter(fuel == "total", sector == "all")
+  expect_equal(nrow(totals), 1)
+  expect_equal(totals$date, as.Date("2023-03-01"))
+  expect_equal(totals$value_mt, 3)
+})
+
+
 test_that("monthly CO2 normalisation is idempotent for value_mt tables", {
   raw <- fixture_monthly("2023-03-01", value = 2e6)
   once <- ns(".nowcast_accuracy_normalise_monthly_co2")(raw, "final")
