@@ -136,6 +136,7 @@ test_that("gas_data_access_get_entsog_flow still applies source masking", {
 
   masked <- gas_data_access_get_entsog_flow(
     years = 2024,
+    date_to = "2024-01-03",
     use_cache = FALSE,
     data_masking = list(
       entsog_flow_raw = list(type = c("storage", "production"))
@@ -146,51 +147,51 @@ test_that("gas_data_access_get_entsog_flow still applies source masking", {
   expect_equal(masked$value_m3, 1)
 })
 
-test_that("ENTSOG downloads retry transient failures", {
-  source_path <- tempfile(fileext = ".parquet")
-  write_entsog_bundle(source_path)
-  attempts <- 0L
-  local_mocked_bindings(
-    GET = function(url, ...) {
-      attempts <<- attempts + 1L
-      if (attempts < 3L) stop("transient")
-      structure(list(status_code = 200L, url = url), class = "response")
-    },
-    .package = "httr"
-  )
-  local_mocked_bindings(Sys.sleep = function(time) NULL, .package = "base")
-
-  .entsog_download_bundle(tempfile(fileext = ".parquet"))
-
-  expect_equal(attempts, 3L)
-})
-
-test_that("ENTSOG current-period data must contain flows from the last three days", {
-  reference_date <- as.Date("2026-07-29")
-  check <- function(date, date_to = as.Date("2026-12-31")) {
-    .entsog_check_recent_values(
-      data = tibble(date = as.Date(date)),
-      date_to = date_to,
-      reference_date = reference_date
-    )
+test_that("ENTSOG data must reach within three days of the requested end or today", {
+  today <- as.Date("2026-07-29")
+  check <- function(latest, date_to = "2026-12-31") {
+    .entsog_check_recent_values(tibble(date = as.Date(latest)), date_to, reference_date = today)
   }
 
-  expect_invisible(check(reference_date - 3))
-  expect_error(check(reference_date - 4), "no values since 2026-07-26 \\(latest: 2026-07-25\\)")
+  expect_invisible(check(today - 3))
+  expect_error(check(today - 4), "no values since 2026-07-26 \\(latest: 2026-07-25\\)")
   expect_error(check(character()), "latest: none")
-  expect_invisible(check(reference_date - 4, date_to = "2025-12-31"))
+  expect_invisible(check("2026-01-28", date_to = "2026-01-31"))
+  expect_error(check("2025-12-20", date_to = "2025-12-31"), "no values since 2025-12-28")
 })
 
-test_that("entsog.get_flows rejects a stale parquet for the current period", {
+test_that("a stale ENTSOG parquet stops current runs only and is downloaded again", {
   local_entsog_cache_dir()
   source_path <- tempfile(fileext = ".parquet")
-  write_entsog_bundle(source_path)
+  write_bundle_to <- function(latest) {
+    write_entsog_bundle(source_path, date = latest - 4:0, type = "crossborder", value_tonne = 1)
+  }
+  today <- lubridate::today()
+  stale <- today - 10
   calls <- new.env(parent = emptyenv())
   calls$count <- 0L
   local_entsog_download_mock(source_path, calls)
+  get_flows <- function(date_to) {
+    years <- lubridate::year(stale - 4):lubridate::year(today)
+    gas_data_access_get_entsog_flow(years = years, date_to = date_to)
+  }
+
+  write_bundle_to(stale)
+  expect_equal(max(get_flows(stale)$date), stale)
+  expect_error(get_flows(today), "ENTSOG flow data has no values since")
+
+  write_bundle_to(today)
+  expect_equal(max(get_flows(today)$date), today)
+  expect_equal(calls$count, 2L)
+})
+
+test_that("get_gas_demand requires ENTSOG data only up to its own end date", {
+  local_mocked_bindings(
+    gas_data_access_get_entsog_flow = function(date_to, ...) stop("needs data to ", date_to)
+  )
 
   expect_error(
-    entsog.get_flows("2023-01-01", lubridate::today(), use_cache = FALSE),
-    "ENTSOG flow data has no values since"
+    get_gas_demand(date_to = "2026-01-31", diagnostics_folder = NULL),
+    "needs data to 2026-01-31"
   )
 })

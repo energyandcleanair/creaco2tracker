@@ -81,6 +81,7 @@ get_gas_demand <- function(
     {
       gas_data_access_get_entsog_flow(
         years = years,
+        date_to = date_to_for_years,
         use_cache = use_cache,
         verbose = verbose,
         data_masking = data_masking

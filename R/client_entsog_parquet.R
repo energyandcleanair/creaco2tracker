@@ -56,28 +56,20 @@ ENTSOG_FLOW_TYPES <- c(
   .raw_http_download(url, query = list(), path = filepath)
 }
 
-# Stops when a request reaching the present has no flows in the last `days` days. The AGSI
-# request ends at the latest ENTSOG date, so stale ENTSOG data also bypasses the AGSI check.
+# Stops when there are no flows in the `days` days before `date_to`, or before today if earlier.
+# The AGSI request ends at the latest ENTSOG date, so its own check misses stale ENTSOG data.
 .entsog_check_recent_values <- function(
   data,
   date_to,
   days = 3,
   reference_date = lubridate::today()
 ) {
-  recent_date_from <- as.Date(reference_date) - days
-
-  if (as.Date(date_to) < recent_date_from) {
-    return(invisible(data))
-  }
+  recent_date_from <- min(as.Date(date_to), reference_date) - days
 
   if (!any(data$date >= recent_date_from)) {
     latest <- if (nrow(data) > 0) as.character(max(data$date)) else "none"
     stop(
-      paste0(
-        "ENTSOG flow data has no values since ", recent_date_from,
-        " (latest: ", latest, "); the latest value must be within ", days,
-        " days of ", reference_date, "."
-      ),
+      paste0("ENTSOG flow data has no values since ", recent_date_from, " (latest: ", latest, ")."),
       call. = FALSE
     )
   }
@@ -104,12 +96,14 @@ ENTSOG_FLOW_TYPES <- c(
     )
 }
 
+# `needed_to` is the last date the caller uses, when the query range runs past it.
 entsog.get_flows <- function(
   date_from,
   date_to,
   types = ENTSOG_FLOW_TYPES,
   use_cache = TRUE,
-  verbose = FALSE
+  verbose = FALSE,
+  needed_to = date_to
 ) {
   if (verbose) {
     log_info("Getting ENTSOG flow data from {date_from} to {date_to}")
@@ -148,6 +142,13 @@ entsog.get_flows <- function(
   ) %>%
     tibble()
 
-  .entsog_check_recent_values(data = data, date_to = date_to)
+  tryCatch(
+    .entsog_check_recent_values(data = data, date_to = needed_to),
+    error = function(e) {
+      # Drop the stale file so the next call downloads it again.
+      unlink(bundle_path)
+      stop(e)
+    }
+  )
   data
 }

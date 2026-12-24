@@ -1,6 +1,7 @@
 #' Fetch masked ENTSOG flow source data
 #'
 #' @param years Integer vector of years to fetch.
+#' @param date_to Last date the data must cover. Whole years are fetched regardless.
 #' @param use_cache Whether to use source-level cache.
 #' @param verbose Whether to print verbose output.
 #' @param data_masking Optional named list of masking rules.
@@ -9,6 +10,7 @@
 #' @keywords internal
 gas_data_access_get_entsog_flow <- function(
   years,
+  date_to = paste0(max(years), "-12-31"),
   use_cache = TRUE,
   verbose = FALSE,
   data_masking = NULL
@@ -17,7 +19,8 @@ gas_data_access_get_entsog_flow <- function(
     date_from = paste0(min(years), "-01-01"),
     date_to = paste0(max(years), "-12-31"),
     use_cache = use_cache,
-    verbose = verbose
+    verbose = verbose,
+    needed_to = date_to
   ) %>%
     apply_source_data_mask(
       source_name = "entsog_flow_raw",
