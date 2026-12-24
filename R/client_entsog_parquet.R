@@ -53,21 +53,36 @@ ENTSOG_FLOW_TYPES <- c(
 }
 
 .entsog_download_bundle <- function(filepath, url = .entsog_flow_parquet_url()) {
-  status <- utils::download.file(
-    url = url,
-    destfile = filepath,
-    mode = "wb",
-    quiet = TRUE
-  )
+  .raw_http_download(url, query = list(), path = filepath)
+}
 
-  if (!identical(status, 0L)) {
+# Stops when a request reaching the present has no flows in the last `days` days. The AGSI
+# request ends at the latest ENTSOG date, so stale ENTSOG data also bypasses the AGSI check.
+.entsog_check_recent_values <- function(
+  data,
+  date_to,
+  days = 3,
+  reference_date = lubridate::today()
+) {
+  recent_date_from <- as.Date(reference_date) - days
+
+  if (as.Date(date_to) < recent_date_from) {
+    return(invisible(data))
+  }
+
+  if (!any(data$date >= recent_date_from)) {
+    latest <- if (nrow(data) > 0) as.character(max(data$date)) else "none"
     stop(
-      paste0("Failed to download ENTSOG flow parquet; status ", status),
+      paste0(
+        "ENTSOG flow data has no values since ", recent_date_from,
+        " (latest: ", latest, "); the latest value must be within ", days,
+        " days of ", reference_date, "."
+      ),
       call. = FALSE
     )
   }
 
-  invisible(filepath)
+  invisible(data)
 }
 
 .entsog_query_bundle <- function(filepath, date_from, date_to, types = ENTSOG_FLOW_TYPES) {
@@ -112,7 +127,7 @@ entsog.get_flows <- function(
     )
   }
 
-  cache_file_get_or_refresh(
+  data <- cache_file_get_or_refresh(
     filepath = bundle_path,
     populate_fun = .entsog_download_bundle,
     consume_fun = function(filepath) {
@@ -132,4 +147,7 @@ entsog.get_flows <- function(
     validate_fun = .entsog_validate_bundle
   ) %>%
     tibble()
+
+  .entsog_check_recent_values(data = data, date_to = date_to)
+  data
 }

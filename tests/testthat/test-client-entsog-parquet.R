@@ -39,20 +39,14 @@ write_entsog_bundle <- function(
   )
 }
 
-local_entsog_download_mock <- function(source_path, calls, fail = FALSE) {
+local_entsog_download_mock <- function(source_path, calls) {
   local_mocked_bindings(
-    download.file = function(url, destfile, mode, quiet, ...) {
+    .raw_http_download = function(url, query, path, ...) {
       calls$count <- calls$count + 1L
       calls$url <- url
-
-      if (fail) {
-        stop("simulated download failure")
-      }
-
-      file.copy(source_path, destfile, overwrite = TRUE)
-      0L
+      file.copy(source_path, path, overwrite = TRUE)
+      invisible(path)
     },
-    .package = "utils",
     .env = parent.frame()
   )
 }
@@ -150,4 +144,53 @@ test_that("gas_data_access_get_entsog_flow still applies source masking", {
 
   expect_equal(masked$type, "consumption")
   expect_equal(masked$value_m3, 1)
+})
+
+test_that("ENTSOG downloads retry transient failures", {
+  source_path <- tempfile(fileext = ".parquet")
+  write_entsog_bundle(source_path)
+  attempts <- 0L
+  local_mocked_bindings(
+    GET = function(url, ...) {
+      attempts <<- attempts + 1L
+      if (attempts < 3L) stop("transient")
+      structure(list(status_code = 200L, url = url), class = "response")
+    },
+    .package = "httr"
+  )
+  local_mocked_bindings(Sys.sleep = function(time) NULL, .package = "base")
+
+  .entsog_download_bundle(tempfile(fileext = ".parquet"))
+
+  expect_equal(attempts, 3L)
+})
+
+test_that("ENTSOG current-period data must contain flows from the last three days", {
+  reference_date <- as.Date("2026-07-29")
+  check <- function(date, date_to = as.Date("2026-12-31")) {
+    .entsog_check_recent_values(
+      data = tibble(date = as.Date(date)),
+      date_to = date_to,
+      reference_date = reference_date
+    )
+  }
+
+  expect_invisible(check(reference_date - 3))
+  expect_error(check(reference_date - 4), "no values since 2026-07-26 \\(latest: 2026-07-25\\)")
+  expect_error(check(character()), "latest: none")
+  expect_invisible(check(reference_date - 4, date_to = "2025-12-31"))
+})
+
+test_that("entsog.get_flows rejects a stale parquet for the current period", {
+  local_entsog_cache_dir()
+  source_path <- tempfile(fileext = ".parquet")
+  write_entsog_bundle(source_path)
+  calls <- new.env(parent = emptyenv())
+  calls$count <- 0L
+  local_entsog_download_mock(source_path, calls)
+
+  expect_error(
+    entsog.get_flows("2023-01-01", lubridate::today(), use_cache = FALSE),
+    "ENTSOG flow data has no values since"
+  )
 })
