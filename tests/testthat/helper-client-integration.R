@@ -7,6 +7,12 @@ client_integration_enabled <- function() {
   mustWork = FALSE
 )
 
+# Relative tolerance for sources that revise published history (EMBER, AGSI).
+# It is the mean relative difference per column, as in `all.equal()`.
+# Routine revisions are about 0.02%. Category remaps and large restatements
+# exceed 0.5% and fail, so check the source mapping before refreshing fixtures.
+REVISABLE_SOURCE_TOLERANCE <- 0.005
+
 skip_if_client_integration_disabled <- function() {
   skip_if_not(
     client_integration_enabled(),
