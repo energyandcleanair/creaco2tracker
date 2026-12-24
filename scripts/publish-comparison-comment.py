@@ -10,7 +10,9 @@ import tempfile
 from urllib.parse import unquote, urlsplit
 
 
-MARKER = "<!-- creaco2tracker:get-co2-comparison -->"
+DEFAULT_MARKER = "<!-- creaco2tracker:get-co2-comparison -->"
+MARKER = DEFAULT_MARKER
+NOWCAST_ACCURACY_MARKER = "<!-- creaco2tracker:nowcast-accuracy -->"
 IMAGE = re.compile(r"!\[[^\]\n]*\]\(([^)\n]+)\)")
 
 
@@ -68,7 +70,7 @@ def attachments(summary):
     return paths
 
 
-def publish(repo, pr, summary, login):
+def publish(repo, pr, summary, login, marker=DEFAULT_MARKER):
     summary = summary.resolve()
     paths = attachments(summary)
     pages = json.loads(gh(
@@ -78,12 +80,12 @@ def publish(repo, pr, summary, login):
         comment for page in pages for comment in page
         if comment["user"]["login"] == login
     ]
-    reports = [comment for comment in own_comments if MARKER in comment["body"]]
+    reports = [comment for comment in own_comments if marker in comment["body"]]
     # --edit-last must never overwrite another comment made by the PAT's owner.
-    edit_last = bool(own_comments and MARKER in own_comments[-1]["body"])
+    edit_last = bool(own_comments and marker in own_comments[-1]["body"])
     with tempfile.TemporaryDirectory(dir=summary.parent) as temporary:
         body = Path(temporary) / "comment.md"
-        body.write_text(f"{MARKER}\n\n{summary.read_text()}")
+        body.write_text(f"{marker}\n\n{summary.read_text()}")
         args = ["pr", "comment", str(pr), "--repo", repo, "--body-file", str(body)]
         if edit_last:
             args.append("--edit-last")
@@ -105,12 +107,17 @@ def main():
     parser.add_argument("--pr", type=int)
     parser.add_argument("--summary", type=Path)
     parser.add_argument("--check-auth", action="store_true")
+    parser.add_argument(
+        "--marker",
+        default=DEFAULT_MARKER,
+        help="HTML comment marker that identifies this report on the pull request.",
+    )
     args = parser.parse_args()
     login = check_auth(args.repo)
     if not args.check_auth:
         if args.pr is None or args.summary is None:
             parser.error("--pr and --summary are required when publishing")
-        publish(args.repo, args.pr, args.summary, login)
+        publish(args.repo, args.pr, args.summary, login, marker=args.marker)
 
 
 if __name__ == "__main__":

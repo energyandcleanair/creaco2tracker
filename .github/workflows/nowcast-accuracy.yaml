@@ -1,0 +1,660 @@
+name: nowcast-accuracy
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: Base branch or ref to compare against.
+        required: false
+        default: master
+      date_to:
+        description: Optional as-of date (YYYY-MM-DD). Defaults to yesterday UTC.
+        required: false
+        default: ''
+      include_locked:
+        description: Score the locked verification set instead of the CI sample.
+        type: boolean
+        required: false
+        default: false
+  pull_request:
+    branches: [ master ]
+    paths:
+      - 'R/*.R'
+      - 'scripts/compare'
+      - 'scripts/compare_lib/*.R'
+      - 'scripts/nowcast_accuracy'
+      - 'scripts/nowcast_accuracy_lib/*.R'
+      - 'rr'
+      - 'rr.Dockerfile'
+      - 'scripts/install-image-deps.R'
+      - 'DESCRIPTION'
+      - 'NAMESPACE'
+      - 'tests/testthat/*.R'
+      - '.github/workflows/compare-get-co2.yaml'
+      - '.github/workflows/nowcast-accuracy.yaml'
+      - 'scripts/publish-comparison-comment.py'
+      - 'scripts/tests/test_publish_comparison_comment.py'
+      - 'doc/forecast-verification.md'
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+
+jobs:
+  build-image:
+    name: build rr image
+    runs-on: ubuntu-latest
+    env:
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+    outputs:
+      date_to: ${{ steps.comparison-inputs.outputs.date_to }}
+      base_ref: ${{ steps.comparison-inputs.outputs.base_ref }}
+      base_sha: ${{ steps.comparison-inputs.outputs.base_sha }}
+      base_cache_ref: ${{ steps.comparison-inputs.outputs.base_cache_ref }}
+      target_sha: ${{ steps.comparison-inputs.outputs.target_sha }}
+      include_locked: ${{ steps.comparison-inputs.outputs.include_locked }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve nowcast accuracy inputs
+        id: comparison-inputs
+        shell: bash
+        env:
+          INPUT_DATE_TO: ${{ inputs.date_to }}
+          INPUT_BASE_REF: ${{ inputs.base_ref }}
+          INPUT_INCLUDE_LOCKED: ${{ inputs.include_locked }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          sanitize_key() {
+            printf '%s' "$1" | tr '/:@ ,' '-----' | tr -cs 'A-Za-z0-9._-' '-'
+          }
+
+          DATE_TO="${INPUT_DATE_TO:-}"
+          if [[ -z "$DATE_TO" ]]; then
+            DATE_TO=$(date -u -d '1 day ago' +%F)
+          fi
+          BASE_REF="${PR_BASE_REF:-${INPUT_BASE_REF:-master}}"
+          INCLUDE_LOCKED="${INPUT_INCLUDE_LOCKED:-false}"
+
+          echo "date_to=${DATE_TO}" >> "$GITHUB_OUTPUT"
+          echo "base_ref=${BASE_REF}" >> "$GITHUB_OUTPUT"
+          echo "base_cache_ref=$(sanitize_key "$BASE_REF")" >> "$GITHUB_OUTPUT"
+          echo "target_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
+          echo "include_locked=${INCLUDE_LOCKED}" >> "$GITHUB_OUTPUT"
+
+          git fetch --no-tags origin "$BASE_REF"
+          BASE_SHA="$(git rev-parse "origin/${BASE_REF}^{commit}")"
+          echo "base_sha=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+
+          echo "Using date_to=${DATE_TO}"
+          echo "Using base_ref=${BASE_REF} (${BASE_SHA})"
+          echo "Using target_sha=${TARGET_SHA}"
+          echo "Using include_locked=${INCLUDE_LOCKED}"
+
+      - name: Cache rr runtime image
+        uses: actions/cache@v4
+        with:
+          path: .tmp/rr-image/creaco2tracker-rr.tar
+          key: ${{ runner.os }}-rr-image-${{ hashFiles('rr', 'rr.Dockerfile', 'DESCRIPTION', 'scripts/install-image-deps.R') }}
+
+      - name: Test podman installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v podman >/dev/null 2>&1; then
+            echo "Podman is not available; stopping build."
+            exit 1
+          fi
+
+      - name: Load cached rr runtime image
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -s .tmp/rr-image/creaco2tracker-rr.tar ]]; then
+            podman load -i .tmp/rr-image/creaco2tracker-rr.tar
+          else
+            echo "No cached rr runtime image found."
+          fi
+
+      - name: Build rr runtime image
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./rr build
+
+      - name: Save rr runtime image for cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          project_name="$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '-')"
+          image_name="localhost/${project_name}-rr:latest"
+          mkdir -p .tmp/rr-image
+          if podman image exists "$image_name"; then
+            rm -f .tmp/rr-image/creaco2tracker-rr.tar
+            podman save "$image_name" -o .tmp/rr-image/creaco2tracker-rr.tar
+          else
+            echo "rr runtime image not found: ${image_name}"
+          fi
+
+  fetch-sources:
+    name: fetch source data
+    runs-on: ubuntu-latest
+    needs: build-image
+    env:
+      R_KEEP_PKG_SOURCE: yes
+      CREA_DB_PRODUCTION: ${{ secrets.CREA_DB_PRODUCTION }}
+      AGSI_API_KEY: ${{ secrets.AGSI_API_KEY }}
+      API_KEY: ${{ secrets.API_KEY }}
+      EMBER_KEY: ${{ secrets.EMBER_KEY }}
+      EIA_API_KEY: ${{ secrets.EIA_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate required secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in CREA_DB_PRODUCTION AGSI_API_KEY API_KEY EMBER_KEY EIA_API_KEY; do
+            if [[ -z "${!name:-}" ]]; then
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            printf 'Missing required secret(s): %s\n' "${missing[*]}" >&2
+            exit 1
+          fi
+
+      - name: Write .Renviron
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          {
+            printf 'CREA_DB_PRODUCTION=%s\n' "$CREA_DB_PRODUCTION"
+            printf 'AGSI_API_KEY=%s\n' "$AGSI_API_KEY"
+            printf 'API_KEY=%s\n' "$API_KEY"
+            printf 'EMBER_KEY=%s\n' "$EMBER_KEY"
+            printf 'EIA_API_KEY=%s\n' "$EIA_API_KEY"
+          } > .Renviron
+
+      - name: Cache rr runtime image
+        uses: actions/cache@v4
+        with:
+          path: .tmp/rr-image/creaco2tracker-rr.tar
+          key: ${{ runner.os }}-rr-image-${{ hashFiles('rr', 'rr.Dockerfile', 'DESCRIPTION', 'scripts/install-image-deps.R') }}
+
+      - name: Load rr runtime image
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -s .tmp/rr-image/creaco2tracker-rr.tar ]]; then
+            echo "Missing cached rr runtime image." >&2
+            exit 1
+          fi
+          podman load -i .tmp/rr-image/creaco2tracker-rr.tar
+
+      - name: Fetch source data once
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x scripts/nowcast_accuracy
+          scripts/nowcast_accuracy fetch \
+            --date-to "${{ needs.build-image.outputs.date_to }}" \
+            --runner rr
+
+      - name: Save shared source cache
+        uses: actions/cache/save@v4
+        with:
+          path: cache
+          key: ${{ runner.os }}-nowcast-source-${{ github.run_id }}
+
+  collect-reference:
+    name: fully informed reference
+    runs-on: ubuntu-latest
+    needs:
+      - build-image
+      - fetch-sources
+    env:
+      R_KEEP_PKG_SOURCE: yes
+      CREA_DB_PRODUCTION: ${{ secrets.CREA_DB_PRODUCTION }}
+      AGSI_API_KEY: ${{ secrets.AGSI_API_KEY }}
+      API_KEY: ${{ secrets.API_KEY }}
+      EMBER_KEY: ${{ secrets.EMBER_KEY }}
+      EIA_API_KEY: ${{ secrets.EIA_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Write .Renviron
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          {
+            printf 'CREA_DB_PRODUCTION=%s\n' "$CREA_DB_PRODUCTION"
+            printf 'AGSI_API_KEY=%s\n' "$AGSI_API_KEY"
+            printf 'API_KEY=%s\n' "$API_KEY"
+            printf 'EMBER_KEY=%s\n' "$EMBER_KEY"
+            printf 'EIA_API_KEY=%s\n' "$EIA_API_KEY"
+          } > .Renviron
+
+      - name: Restore shared source cache
+        uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: ${{ runner.os }}-nowcast-source-${{ github.run_id }}
+          fail-on-cache-miss: true
+
+      - name: Cache rr runtime image
+        uses: actions/cache@v4
+        with:
+          path: .tmp/rr-image/creaco2tracker-rr.tar
+          key: ${{ runner.os }}-rr-image-${{ hashFiles('rr', 'rr.Dockerfile', 'DESCRIPTION', 'scripts/install-image-deps.R') }}
+
+      - name: Load rr runtime image
+        shell: bash
+        run: |
+          set -euo pipefail
+          podman load -i .tmp/rr-image/creaco2tracker-rr.tar
+
+      - name: Collect fully informed reference
+        id: collect
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x scripts/nowcast_accuracy
+          mkdir -p .nowcast-accuracy/outputs
+          scripts/nowcast_accuracy collect-reference \
+            --ref HEAD \
+            --date-to "${{ needs.build-image.outputs.date_to }}" \
+            --output-dir .nowcast-accuracy/reference \
+            --runner rr \
+            --emit-run-dir .nowcast-accuracy/outputs/reference-dir.txt
+          if [[ ! -f .nowcast-accuracy/reference/metadata.json ]]; then
+            echo "Fully informed reference metadata is missing." >&2
+            exit 1
+          fi
+          echo "run_dir=.nowcast-accuracy/reference" >> "$GITHUB_OUTPUT"
+
+      - name: Collect supporting external sources
+        id: external
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .nowcast-accuracy/outputs
+          scripts/compare collect external \
+            --ref HEAD \
+            --date-to "${{ needs.build-image.outputs.date_to }}" \
+            --runner rr \
+            --emit-run-dir .nowcast-accuracy/outputs/external-dir.txt
+          ext_dir="$(head -n 1 .nowcast-accuracy/outputs/external-dir.txt 2>/dev/null || true)"
+          echo "run_dir=${ext_dir}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload reference artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nowcast-reference-${{ needs.build-image.outputs.date_to }}-${{ needs.build-image.outputs.target_sha }}
+          path: .nowcast-accuracy/reference
+          retention-days: 14
+
+      - name: Upload external source artifact
+        if: steps.external.outputs.run_dir != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: nowcast-external-${{ needs.build-image.outputs.date_to }}-${{ needs.build-image.outputs.target_sha }}
+          path: ${{ steps.external.outputs.run_dir }}
+          retention-days: 14
+
+  select-vintages:
+    name: select vintages
+    runs-on: ubuntu-latest
+    needs:
+      - build-image
+      - collect-reference
+    outputs:
+      has_jobs: ${{ steps.select.outputs.has_jobs }}
+      jobs: ${{ steps.select.outputs.jobs }}
+      reference_identity: ${{ steps.select.outputs.reference_identity }}
+      n_selected: ${{ steps.select.outputs.n_selected }}
+    env:
+      R_KEEP_PKG_SOURCE: yes
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download fully informed reference
+        uses: actions/download-artifact@v4
+        with:
+          name: nowcast-reference-${{ needs.build-image.outputs.date_to }}-${{ needs.build-image.outputs.target_sha }}
+          path: .nowcast-accuracy/reference
+
+      - name: Cache rr runtime image
+        uses: actions/cache@v4
+        with:
+          path: .tmp/rr-image/creaco2tracker-rr.tar
+          key: ${{ runner.os }}-rr-image-${{ hashFiles('rr', 'rr.Dockerfile', 'DESCRIPTION', 'scripts/install-image-deps.R') }}
+
+      - name: Load rr runtime image
+        shell: bash
+        run: podman load -i .tmp/rr-image/creaco2tracker-rr.tar
+
+      - name: Select vintages
+        id: select
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x scripts/nowcast_accuracy
+          extra=()
+          if [[ "${{ needs.build-image.outputs.include_locked }}" == "true" ]]; then
+            extra+=(--include-locked)
+          fi
+          scripts/nowcast_accuracy select \
+            --reference-dir .nowcast-accuracy/reference \
+            --output .nowcast-accuracy/selected/vintages.json \
+            --runner rr \
+            "${extra[@]}"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          payload = json.loads(Path(".nowcast-accuracy/selected/vintages.json").read_text())
+          jobs = payload.get("jobs") or []
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as handle:
+              handle.write(f"has_jobs={'true' if jobs else 'false'}\n")
+              handle.write(f"n_selected={payload.get('n_selected', 0)}\n")
+              handle.write(f"reference_identity={payload.get('reference_identity', 'none')}\n")
+              handle.write("jobs=")
+              handle.write(json.dumps(jobs, separators=(",", ":")))
+              handle.write("\n")
+          PY
+
+      - name: Upload vintage selection
+        uses: actions/upload-artifact@v4
+        with:
+          name: nowcast-selected-${{ needs.build-image.outputs.target_sha }}
+          path: .nowcast-accuracy/selected
+          retention-days: 14
+
+  collect-vintage:
+    name: vintage ${{ matrix.job.version }} ${{ matrix.job.vintage }}
+    runs-on: ubuntu-latest
+    needs:
+      - build-image
+      - fetch-sources
+      - select-vintages
+    if: needs.select-vintages.outputs.has_jobs == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJson(needs.select-vintages.outputs.jobs) }}
+    env:
+      R_KEEP_PKG_SOURCE: yes
+      CREA_DB_PRODUCTION: ${{ secrets.CREA_DB_PRODUCTION }}
+      AGSI_API_KEY: ${{ secrets.AGSI_API_KEY }}
+      API_KEY: ${{ secrets.API_KEY }}
+      EMBER_KEY: ${{ secrets.EMBER_KEY }}
+      EIA_API_KEY: ${{ secrets.EIA_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Write .Renviron
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          {
+            printf 'CREA_DB_PRODUCTION=%s\n' "$CREA_DB_PRODUCTION"
+            printf 'AGSI_API_KEY=%s\n' "$AGSI_API_KEY"
+            printf 'API_KEY=%s\n' "$API_KEY"
+            printf 'EMBER_KEY=%s\n' "$EMBER_KEY"
+            printf 'EIA_API_KEY=%s\n' "$EIA_API_KEY"
+          } > .Renviron
+
+      - name: Restore shared source cache
+        uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: ${{ runner.os }}-nowcast-source-${{ github.run_id }}
+          fail-on-cache-miss: true
+
+      - name: Cache master vintage output
+        if: matrix.job.version == 'master'
+        uses: actions/cache@v4
+        with:
+          path: .nowcast-accuracy/vintages/${{ matrix.job.version }}-${{ matrix.job.vintage }}
+          key: >-
+            ${{ runner.os }}-nowcast-vintage-master-${{
+            needs.build-image.outputs.base_sha }}-${{ matrix.job.vintage }}-${{
+            needs.select-vintages.outputs.reference_identity }}-${{
+            hashFiles('scripts/nowcast_accuracy_lib/collect_vintage.R') }}
+
+      - name: Cache rr runtime image
+        uses: actions/cache@v4
+        with:
+          path: .tmp/rr-image/creaco2tracker-rr.tar
+          key: ${{ runner.os }}-rr-image-${{ hashFiles('rr', 'rr.Dockerfile', 'DESCRIPTION', 'scripts/install-image-deps.R') }}
+
+      - name: Load rr runtime image
+        shell: bash
+        run: podman load -i .tmp/rr-image/creaco2tracker-rr.tar
+
+      - name: Collect vintage
+        shell: bash
+        env:
+          VERSION: ${{ matrix.job.version }}
+          VINTAGE: ${{ matrix.job.vintage }}
+          BASE_SHA: ${{ needs.build-image.outputs.base_sha }}
+          REFERENCE_IDENTITY: ${{ needs.select-vintages.outputs.reference_identity }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/nowcast_accuracy
+          out=".nowcast-accuracy/vintages/${VERSION}-${VINTAGE}"
+          mkdir -p "$out"
+          ref="HEAD"
+          if [[ "$VERSION" == "master" ]]; then
+            git fetch --no-tags origin "$BASE_SHA"
+            ref="$BASE_SHA"
+          fi
+          scripts/nowcast_accuracy collect-vintage \
+            --version "$VERSION" \
+            --vintage-date "$VINTAGE" \
+            --ref "$ref" \
+            --reference-identity "$REFERENCE_IDENTITY" \
+            --output-dir "$out" \
+            --runner rr
+          if [[ ! -f "$out/metadata.json" ]]; then
+            echo "Vintage collection is incomplete: $out" >&2
+            exit 1
+          fi
+
+      - name: Upload vintage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nowcast-vintage-${{ matrix.job.version }}-${{ matrix.job.vintage }}
+          path: .nowcast-accuracy/vintages/${{ matrix.job.version }}-${{ matrix.job.vintage }}
+          retention-days: 14
+
+  score:
+    name: score and report
+    runs-on: ubuntu-latest
+    needs:
+      - build-image
+      - collect-reference
+      - select-vintages
+      - collect-vintage
+    if: always() && needs.collect-reference.result == 'success'
+    env:
+      R_KEEP_PKG_SOURCE: yes
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Cache rr runtime image
+        uses: actions/cache@v4
+        with:
+          path: .tmp/rr-image/creaco2tracker-rr.tar
+          key: ${{ runner.os }}-rr-image-${{ hashFiles('rr', 'rr.Dockerfile', 'DESCRIPTION', 'scripts/install-image-deps.R') }}
+
+      - name: Load rr runtime image
+        shell: bash
+        run: podman load -i .tmp/rr-image/creaco2tracker-rr.tar
+
+      - name: Download fully informed reference
+        uses: actions/download-artifact@v4
+        with:
+          name: nowcast-reference-${{ needs.build-image.outputs.date_to }}-${{ needs.build-image.outputs.target_sha }}
+          path: .nowcast-accuracy/reference
+
+      - name: Download vintage artifacts
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: nowcast-vintage-*
+          path: .nowcast-accuracy/vintages
+          merge-multiple: false
+
+      - name: Download external sources
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: nowcast-external-${{ needs.build-image.outputs.date_to }}-${{ needs.build-image.outputs.target_sha }}
+          path: .nowcast-accuracy/external
+
+      - name: Flatten vintage directories
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .nowcast-accuracy/vintages-flat
+          if [[ -d .nowcast-accuracy/vintages ]]; then
+            find .nowcast-accuracy/vintages -mindepth 2 -maxdepth 2 -type d | while read -r dir; do
+              name="$(basename "$(dirname "$dir")")-$(basename "$dir")"
+              if [[ -f "$dir/metadata.json" ]]; then
+                cp -a "$dir" ".nowcast-accuracy/vintages-flat/$(basename "$dir")"
+              fi
+            done
+            find .nowcast-accuracy/vintages -mindepth 1 -maxdepth 1 -type d | while read -r dir; do
+              if [[ -f "$dir/metadata.json" ]]; then
+                cp -a "$dir" ".nowcast-accuracy/vintages-flat/$(basename "$dir")"
+              fi
+            done
+          fi
+
+      - name: Score vintages
+        id: score
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x scripts/nowcast_accuracy
+          mkdir -p .nowcast-accuracy/report
+          extra=()
+          if [[ -d .nowcast-accuracy/external ]]; then
+            extra+=(--external-dir .nowcast-accuracy/external)
+          fi
+          scripts/nowcast_accuracy score \
+            --reference-dir .nowcast-accuracy/reference \
+            --vintages-root .nowcast-accuracy/vintages-flat \
+            --output-dir .nowcast-accuracy/report \
+            --runner rr \
+            "${extra[@]}"
+          if [[ ! -f .nowcast-accuracy/report/summary.md ]]; then
+            echo "Nowcast accuracy summary is missing." >&2
+            exit 1
+          fi
+          echo "report_dir=.nowcast-accuracy/report" >> "$GITHUB_OUTPUT"
+
+      - name: Upload nowcast accuracy report
+        uses: actions/upload-artifact@v4
+        with:
+          name: nowcast-accuracy-${{ needs.build-image.outputs.date_to }}-${{ needs.build-image.outputs.target_sha }}
+          path: .nowcast-accuracy/report
+          retention-days: 14
+
+  publish-summary:
+    name: publish summary
+    runs-on: ubuntu-latest
+    needs:
+      - build-image
+      - score
+    if: always()
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GitHub CLI with attachment support
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_VERSION: '2.99.0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cli_dir="${RUNNER_TEMP}/gh-attachments"
+          mkdir -p "$cli_dir"
+          gh release download "v${GH_VERSION}" --repo cli/cli --dir "$cli_dir" \
+            --pattern "gh_${GH_VERSION}_linux_amd64.tar.gz" \
+            --pattern "gh_${GH_VERSION}_checksums.txt"
+          (
+            cd "$cli_dir"
+            grep " gh_${GH_VERSION}_linux_amd64.tar.gz$" \
+              "gh_${GH_VERSION}_checksums.txt" | sha256sum --check
+            tar -xzf "gh_${GH_VERSION}_linux_amd64.tar.gz"
+          )
+          echo "${cli_dir}/gh_${GH_VERSION}_linux_amd64/bin" >> "$GITHUB_PATH"
+
+      - name: Test comparison comment publisher
+        run: python -B -m unittest discover -s scripts/tests -v
+
+      - name: Validate attachment token and repository permissions
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.IMAGE_UPLOAD_TOKEN }}
+        run: >-
+          python scripts/publish-comparison-comment.py
+          --repo "$GITHUB_REPOSITORY" --check-auth
+
+      - name: Download nowcast accuracy report
+        if: needs.score.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: nowcast-accuracy-${{ needs.build-image.outputs.date_to }}-${{ needs.build-image.outputs.target_sha }}
+          path: .nowcast-accuracy/report
+
+      - name: Require summary
+        id: summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          summary=".nowcast-accuracy/report/summary.md"
+          if [[ ! -f "$summary" ]]; then
+            echo "Nowcast accuracy summary is missing: $summary" >&2
+            exit 1
+          fi
+          echo "summary_md=${summary}" >> "$GITHUB_OUTPUT"
+
+      - name: Add GitHub Actions summary
+        shell: bash
+        run: cat "${{ steps.summary.outputs.summary_md }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish PR nowcast accuracy comment with inline images
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.IMAGE_UPLOAD_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SUMMARY_MD: ${{ steps.summary.outputs.summary_md }}
+        run: >-
+          python scripts/publish-comparison-comment.py
+          --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --summary "$SUMMARY_MD"
+          --marker "<!-- creaco2tracker:nowcast-accuracy -->"

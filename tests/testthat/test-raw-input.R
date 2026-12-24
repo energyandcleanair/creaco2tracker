@@ -122,6 +122,15 @@ test_that("closed ranges fall back to monthly requests after a failed full reque
   expect_equal(as.character(result$date[[12]]), "2025-12-01")
 })
 
+test_that("joined CSV pieces create a missing parent directory", {
+  pieces <- tempfile(fileext = ".csv")
+  writeBin(charToRaw("date,value\n2026-01-01,1\n"), pieces)
+  dest <- file.path(withr::local_tempdir(), "raw", "entsogflow.csv")
+  expect_false(dir.exists(dirname(dest)))
+  .raw_concat_csv(pieces, dest)
+  expect_true(file.exists(dest))
+})
+
 test_that("joined CSV pieces keep one header and skip empty responses", {
   pieces <- replicate(3, tempfile(fileext = ".csv"))
   writeBin(charToRaw("date,note\n2026-01-01,\"a,b\"\n"), pieces[[1]])
