@@ -53,21 +53,28 @@ ENTSOG_FLOW_TYPES <- c(
 }
 
 .entsog_download_bundle <- function(filepath, url = .entsog_flow_parquet_url()) {
-  status <- utils::download.file(
-    url = url,
-    destfile = filepath,
-    mode = "wb",
-    quiet = TRUE
-  )
+  .raw_http_download(url, query = list(), path = filepath)
+}
 
-  if (!identical(status, 0L)) {
+# Stops when there are no flows in the `days` days before `date_to`, or before today if earlier.
+# The AGSI request ends at the latest ENTSOG date, so its own check misses stale ENTSOG data.
+.entsog_check_recent_values <- function(
+  data,
+  date_to,
+  days = 3,
+  reference_date = lubridate::today()
+) {
+  recent_date_from <- min(as.Date(date_to), reference_date) - days
+
+  if (!any(data$date >= recent_date_from)) {
+    latest <- if (nrow(data) > 0) as.character(max(data$date)) else "none"
     stop(
-      paste0("Failed to download ENTSOG flow parquet; status ", status),
+      paste0("ENTSOG flow data has no values since ", recent_date_from, " (latest: ", latest, ")."),
       call. = FALSE
     )
   }
 
-  invisible(filepath)
+  invisible(data)
 }
 
 .entsog_query_bundle <- function(filepath, date_from, date_to, types = ENTSOG_FLOW_TYPES) {
@@ -89,12 +96,14 @@ ENTSOG_FLOW_TYPES <- c(
     )
 }
 
+# `needed_to` is the last date the caller uses, when the query range runs past it.
 entsog.get_flows <- function(
   date_from,
   date_to,
   types = ENTSOG_FLOW_TYPES,
   use_cache = TRUE,
-  verbose = FALSE
+  verbose = FALSE,
+  needed_to = date_to
 ) {
   if (verbose) {
     log_info("Getting ENTSOG flow data from {date_from} to {date_to}")
@@ -112,7 +121,7 @@ entsog.get_flows <- function(
     )
   }
 
-  cache_file_get_or_refresh(
+  data <- cache_file_get_or_refresh(
     filepath = bundle_path,
     populate_fun = .entsog_download_bundle,
     consume_fun = function(filepath) {
@@ -132,4 +141,14 @@ entsog.get_flows <- function(
     validate_fun = .entsog_validate_bundle
   ) %>%
     tibble()
+
+  tryCatch(
+    .entsog_check_recent_values(data = data, date_to = needed_to),
+    error = function(e) {
+      # Drop the stale file so the next call downloads it again.
+      unlink(bundle_path)
+      stop(e)
+    }
+  )
+  data
 }
