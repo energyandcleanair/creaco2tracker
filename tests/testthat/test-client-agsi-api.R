@@ -180,7 +180,7 @@ test_that("agsi.get_storage_change reuses a cached bundle", {
   expect_true(file.exists(file.path(cache_dir, AGSI_COUNTRY_DAILY_CACHE_FILENAME)))
 })
 
-test_that("agsi.get_storage_change reuses a cache fetched before today", {
+test_that("agsi.get_storage_change refreshes a cache fetched before today", {
   cache_dir <- local_agsi_cache_dir()
   source_path <- tempfile(fileext = ".parquet")
   write_agsi_bundle(source_path)
@@ -197,8 +197,29 @@ test_that("agsi.get_storage_change reuses a cache fetched before today", {
     agsi.get_storage_change("2023-01-01", "2023-01-03", "DE")
   )
 
-  expect_equal(calls$count, 1L)
-  expect_false(cache_file_modified_today(cache_path))
+  expect_equal(calls$count, 2L)
+  expect_true(cache_file_modified_today(cache_path))
+})
+
+test_that("agsi.get_storage_change drops a stale cache so the next call recovers", {
+  cache_dir <- local_agsi_cache_dir()
+  cache_path <- file.path(cache_dir, AGSI_COUNTRY_DAILY_CACHE_FILENAME)
+  today <- lubridate::today()
+  source_path <- tempfile(fileext = ".parquet")
+  write_agsi_bundle(source_path, "DE", today - 9, 1)
+  calls <- new.env(parent = emptyenv())
+  calls$count <- 0L
+  local_agsi_download_mock(source_path, calls)
+  get_storage_change <- function() {
+    suppressMessages(agsi.get_storage_change(today - 30, today, "DE"))
+  }
+
+  expect_error(get_storage_change(), "no values since")
+  expect_false(file.exists(cache_path))
+
+  write_agsi_bundle(source_path, "DE", today - 1, 1)
+  expect_equal(get_storage_change()$date, today - 1)
+  expect_equal(calls$count, 2L)
 })
 
 test_that("agsi.get_storage_change always downloads when caching is disabled", {

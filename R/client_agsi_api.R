@@ -140,6 +140,8 @@ agsi.get_storage_change <- function(date_from, date_to, iso2, use_cache = TRUE, 
       )
     },
     use_cache = use_cache,
+    # The filename has no date in it, so without this the first download is reused forever.
+    is_fresh_fun = cache_file_modified_today,
     validate_fun = .agsi_validate_bundle
   ) %>%
     mutate(
@@ -149,6 +151,13 @@ agsi.get_storage_change <- function(date_from, date_to, iso2, use_cache = TRUE, 
     ) %>%
     tibble()
 
-  .agsi_check_recent_values(data = data, date_to = date_to)
+  tryCatch(
+    .agsi_check_recent_values(data = data, date_to = date_to),
+    error = function(e) {
+      # Drop the stale file so the next call downloads it again.
+      if (use_cache) unlink(bundle_path)
+      stop(e)
+    }
+  )
   data
 }
