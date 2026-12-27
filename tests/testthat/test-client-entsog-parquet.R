@@ -163,24 +163,20 @@ test_that("ENTSOG data must reach within three days of the requested end or toda
 test_that("a stale ENTSOG parquet stops current runs only and is downloaded again", {
   local_entsog_cache_dir()
   source_path <- tempfile(fileext = ".parquet")
-  write_bundle_to <- function(latest) {
-    write_entsog_bundle(source_path, date = latest - 4:0, type = "crossborder", value_tonne = 1)
-  }
   today <- lubridate::today()
   stale <- today - 10
   calls <- new.env(parent = emptyenv())
   calls$count <- 0L
   local_entsog_download_mock(source_path, calls)
   get_flows <- function(date_to) {
-    years <- lubridate::year(stale - 4):lubridate::year(today)
-    gas_data_access_get_entsog_flow(years = years, date_to = date_to)
+    gas_data_access_get_entsog_flow(years = lubridate::year(c(stale, today)), date_to = date_to)
   }
 
-  write_bundle_to(stale)
+  write_entsog_bundle(source_path, date = stale)
   expect_equal(max(get_flows(stale)$date), stale)
   expect_error(get_flows(today), "ENTSOG flow data has no values since")
 
-  write_bundle_to(today)
+  write_entsog_bundle(source_path, date = today)
   expect_equal(max(get_flows(today)$date), today)
   expect_equal(calls$count, 2L)
 })

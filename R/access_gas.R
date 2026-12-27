@@ -10,7 +10,7 @@
 #' @keywords internal
 gas_data_access_get_entsog_flow <- function(
   years,
-  date_to = paste0(max(years), "-12-31"),
+  date_to,
   use_cache = TRUE,
   verbose = FALSE,
   data_masking = NULL
