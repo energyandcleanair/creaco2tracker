@@ -2,6 +2,7 @@
 #'
 #' @param diagnostics_folder Directory for diagnostics and plots. NULL disables them.
 #' @param use_cache Reuse original fetched inputs regardless of age and cache missing inputs.
+#'   AGSI and ENTSOG are downloaded again each day.
 #'   When FALSE, fetch fresh inputs without reading or updating the persistent cache.
 #' @param iso2s ISO2 region codes retained in the result.
 #' @param downscale_daily Whether to downscale monthly estimates to daily emissions.
