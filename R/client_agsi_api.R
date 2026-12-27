@@ -140,7 +140,7 @@ agsi.get_storage_change <- function(date_from, date_to, iso2, use_cache = TRUE, 
       )
     },
     use_cache = use_cache,
-    # The filename has no date in it, so without this the first download is reused forever.
+    # No date in the filename, so without this the first download is reused forever.
     is_fresh_fun = cache_file_modified_today,
     validate_fun = .agsi_validate_bundle
   ) %>%

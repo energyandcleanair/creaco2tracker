@@ -256,7 +256,7 @@ test_that("failed refresh retains the previous bundle and raises an error", {
 
   expect_error(
     suppressMessages(
-      agsi.get_storage_change("2023-01-01", "2023-01-03", "DE", use_cache = FALSE)
+      agsi.get_storage_change("2023-01-01", "2023-01-03", "DE")
     ),
     "simulated download failure"
   )
@@ -280,7 +280,7 @@ test_that("invalid refresh retains the previous bundle and raises an error", {
 
   expect_error(
     suppressMessages(
-      agsi.get_storage_change("2023-01-01", "2023-01-03", "DE", use_cache = FALSE)
+      agsi.get_storage_change("2023-01-01", "2023-01-03", "DE")
     ),
     "missing required columns"
   )
