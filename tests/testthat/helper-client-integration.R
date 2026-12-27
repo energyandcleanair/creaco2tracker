@@ -7,9 +7,8 @@ client_integration_enabled <- function() {
   mustWork = FALSE
 )
 
-# Relative tolerance (as in `all.equal()`) for sources that revise history (EMBER, AGSI).
-# It also applies to Date columns, so check dates exactly. Large restatements exceed it:
-# check the source mapping before refreshing fixtures.
+# Relative tolerance for sources that revise history (EMBER, AGSI). waldo applies it to
+# Dates too, so check dates exactly. Check the source mapping before refreshing fixtures.
 REVISABLE_SOURCE_TOLERANCE <- 0.005
 
 skip_if_client_integration_disabled <- function() {
